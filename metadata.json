@@ -1,0 +1,6 @@
+{
+  "name": "CutCraft Studio",
+  "description": "Low-token automated video editor with code-generated multi-part cartoon story reels, prompt-assisted raw video editing, custom fonts and music, local export, and Instagram MCP integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
