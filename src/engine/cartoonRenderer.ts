@@ -1,6 +1,7 @@
 import {
   CartoonScene,
   CartoonStyle,
+  CharacterAction,
   CharacterArchetype,
   CharacterMood,
   ColorGrade,
@@ -251,6 +252,75 @@ function drawBackdrop(
     ctx.fillRect(0, h * 0.72, w, h * 0.28);
     ctx.fillStyle = '#3B2F2F';
     ctx.fillRect(0, h * 0.72, w, 14);
+  } else if (scene.backdrop === 'space-nebula') {
+    for (let i = 0; i < 45; i++) {
+      const sx = (i * 137) % w;
+      const sy = (i * 89) % (h * 0.8);
+      const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(t * 2.2 + i));
+      ctx.fillStyle = `rgba(255,255,255,${twinkle})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, (i % 3) + 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const neb = ctx.createRadialGradient(w * 0.65, h * 0.32, 10, w * 0.65, h * 0.32, 220);
+    neb.addColorStop(0, `${accent}55`);
+    neb.addColorStop(1, 'transparent');
+    ctx.fillStyle = neb;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = mid;
+    ctx.beginPath();
+    ctx.arc(w * 0.28, h * 0.24, 48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `${accent}AA`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(w * 0.28, h * 0.24, 78, 16, -0.25, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (scene.backdrop === 'snowy-temple') {
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.74);
+    ctx.lineTo(w * 0.25, h * 0.42);
+    ctx.lineTo(w * 0.52, h * 0.74);
+    ctx.lineTo(w * 0.78, h * 0.38);
+    ctx.lineTo(w, h * 0.74);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#DC2626';
+    ctx.fillRect(w * 0.28, h * 0.48, 18, h * 0.28);
+    ctx.fillRect(w * 0.68, h * 0.48, 18, h * 0.28);
+    ctx.fillRect(w * 0.2, h * 0.45, w * 0.6, 16);
+    ctx.fillRect(w * 0.24, h * 0.52, w * 0.52, 10);
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillRect(0, h * 0.74, w, h * 0.26);
+  } else if (scene.backdrop === 'ocean-sunset') {
+    const sunGrad = ctx.createRadialGradient(w * 0.5, h * 0.52, 10, w * 0.5, h * 0.52, 140);
+    sunGrad.addColorStop(0, '#FDE047');
+    sunGrad.addColorStop(0.5, `${accent}88`);
+    sunGrad.addColorStop(1, 'transparent');
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = '#FDBA74';
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.54, 62, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, h * 0.58, w, h * 0.42);
+    ctx.strokeStyle = `${accent}88`;
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 6; i++) {
+      const wy = h * 0.63 + i * 32;
+      const offset = Math.sin(t * 2 + i) * 14;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.2 + offset, wy);
+      ctx.lineTo(w * 0.8 + offset, wy);
+      ctx.stroke();
+    }
   } else {
     // Desert highway
     ctx.fillStyle = '#1B1626';
@@ -305,12 +375,44 @@ function drawCharacter(
   accent: string,
   t: number,
   isSpeaking: boolean,
-  style: CartoonStyle
+  style: CartoonStyle,
+  action: CharacterAction = 'idle'
 ) {
   ctx.save();
-  const bob = Math.sin(t * 3.1) * 5;
-  ctx.translate(cx, cy + bob);
-  ctx.scale(scale, scale);
+  let bob = Math.sin(t * 3.1) * 5;
+  let offsetX = 0;
+  let tilt = 0;
+  let scaleX = scale;
+  let scaleY = scale;
+
+  if (action === 'walk') {
+    offsetX = Math.sin(t * 1.4) * 42;
+    bob = Math.abs(Math.sin(t * 6.5)) * -10;
+    tilt = Math.sin(t * 6.5) * 0.04;
+  } else if (action === 'run') {
+    offsetX = Math.sin(t * 2.4) * 62;
+    bob = Math.abs(Math.sin(t * 11)) * -15;
+    tilt = 0.12;
+  } else if (action === 'jump') {
+    const jumpCycle = Math.abs(Math.sin(t * 3.2));
+    bob = -jumpCycle * 46;
+    scaleY = scale * (jumpCycle < 0.15 ? 0.92 : 1.04);
+    scaleX = scale * (jumpCycle < 0.15 ? 1.08 : 0.97);
+  } else if (action === 'float') {
+    bob = Math.sin(t * 1.8) * 18 - 14;
+    tilt = Math.sin(t * 1.3) * 0.09;
+    offsetX = Math.cos(t * 1.1) * 16;
+  } else if (action === 'think') {
+    bob = Math.sin(t * 2) * 3;
+    tilt = -0.06;
+  } else if (action === 'celebrate') {
+    bob = Math.abs(Math.sin(t * 7.5)) * -24;
+    tilt = Math.sin(t * 7.5) * 0.08;
+  }
+
+  ctx.translate(cx + offsetX, cy + bob);
+  ctx.rotate(tilt);
+  ctx.scale(scaleX, scaleY);
 
   const ink = style === 'retro-comic' ? '#05070B' : '#0F172A';
   const strokeW = style === 'retro-comic' ? 5 : 3;
@@ -453,6 +555,95 @@ function drawCharacter(
     ctx.beginPath();
     ctx.ellipse(-12, -54, 14, 7, -0.35, 0, Math.PI * 2);
     ctx.fill();
+  } else if (archetype === 'ninja') {
+    ctx.fillStyle = '#0F172A';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = strokeW;
+    drawRoundedRect(ctx, -40, 8, 80, 92, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(28, 12);
+    ctx.quadraticCurveTo(70, 2 + Math.sin(t * 6) * 14, 92, 18 + Math.cos(t * 5) * 12);
+    ctx.lineTo(76, 34 + Math.cos(t * 5) * 10);
+    ctx.lineTo(24, 24);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.arc(0, -44, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#F3D5B5';
+    drawRoundedRect(ctx, -30, -58, 60, 24, 8);
+    ctx.fill();
+
+    ctx.fillStyle = accent;
+    ctx.fillRect(-45, -72, 90, 12);
+  } else if (archetype === 'wizard') {
+    ctx.fillStyle = '#312E81';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = strokeW;
+    ctx.beginPath();
+    ctx.moveTo(-48, 102);
+    ctx.lineTo(-32, 6);
+    ctx.lineTo(32, 6);
+    ctx.lineTo(48, 102);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FDE68A';
+    ctx.beginPath();
+    ctx.arc(0, -42, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1E1B4B';
+    ctx.beginPath();
+    ctx.ellipse(0, -72, 62, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-36, -74);
+    ctx.lineTo(8, -138);
+    ctx.lineTo(36, -74);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.fillRect(-36, -82, 72, 8);
+  } else if (archetype === 'chef') {
+    ctx.fillStyle = '#F8FAFC';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = strokeW;
+    drawRoundedRect(ctx, -42, 8, 84, 94, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    drawRoundedRect(ctx, -28, 32, 56, 68, 8);
+    ctx.fill();
+
+    ctx.fillStyle = '#F3D5B5';
+    ctx.beginPath();
+    ctx.arc(0, -42, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRect(ctx, -34, -84, 68, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-16, -94, 20, 0, Math.PI * 2);
+    ctx.arc(16, -94, 20, 0, Math.PI * 2);
+    ctx.arc(0, -102, 24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   } else {
     // Detective or Traveler coat
     const coatColor = archetype === 'detective' ? '#334155' : '#1E3A5F';
@@ -566,6 +757,29 @@ function drawCharacter(
     ctx.moveTo(-8, mouthY);
     ctx.lineTo(8, mouthY);
     ctx.stroke();
+  }
+
+  if (action === 'think') {
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.arc(54, -86, 5, 0, Math.PI * 2);
+    ctx.arc(66, -102, 8, 0, Math.PI * 2);
+    ctx.arc(82, -124, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '700 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 82, -118);
+  } else if (action === 'celebrate') {
+    for (let s = 0; s < 5; s++) {
+      const ang = t * 3 + (s * Math.PI * 2) / 5;
+      const sx = Math.cos(ang) * 74;
+      const sy = -50 + Math.sin(ang * 2) * 32;
+      ctx.fillStyle = s % 2 === 0 ? accent : '#FDE047';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   ctx.restore();
@@ -967,6 +1181,24 @@ export function renderCartoonFrame(
   subStyle: SubtitleStyle,
   colorGrade: ColorGrade
 ) {
+  const VW = 540;
+  const VH = 960;
+  ctx.save();
+  ctx.scale(w / VW, h / VH);
+  renderCartoonFrameVirtual(ctx, VW, VH, part, style, currentTime, subStyle, colorGrade);
+  ctx.restore();
+}
+
+function renderCartoonFrameVirtual(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  part: StoryPart,
+  style: CartoonStyle,
+  currentTime: number,
+  subStyle: SubtitleStyle,
+  colorGrade: ColorGrade
+) {
   let elapsed = 0;
   let activeScene = part.scenes[0];
   let localTime = 0;
@@ -1044,7 +1276,8 @@ export function renderCartoonFrame(
     activeScene.palette[2],
     currentTime,
     isSpeaking,
-    style
+    style,
+    activeScene.action || 'idle'
   );
 
   // Floating/held prop
@@ -1085,6 +1318,24 @@ export function renderCartoonFrame(
  * when the user tests Raw Video Editing before uploading a local file.
  */
 export function renderSampleRawVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  currentTime: number,
+  subtitles: SubtitleCue[],
+  overlays: TextOverlay[],
+  subStyle: SubtitleStyle,
+  colorGrade: ColorGrade
+) {
+  const VW = 540;
+  const VH = 960;
+  ctx.save();
+  ctx.scale(w / VW, h / VH);
+  renderSampleRawVideoFrameVirtual(ctx, VW, VH, currentTime, subtitles, overlays, subStyle, colorGrade);
+  ctx.restore();
+}
+
+function renderSampleRawVideoFrameVirtual(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
@@ -1156,8 +1407,11 @@ export function renderSampleRawVideoFrame(
 
   ctx.restore();
 
-  drawStyleTexture(ctx, w, h, 'lofi-anime', colorGrade.vignette);
-  renderSubtitlesAndOverlays(ctx, w, h, currentTime, subtitles, overlays, subStyle);
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
+  drawStyleTexture(ctx, 540, 960, 'lofi-anime', colorGrade.vignette);
+  renderSubtitlesAndOverlays(ctx, 540, 960, currentTime, subtitles, overlays, subStyle);
+  ctx.restore();
 }
 
 /**
@@ -1206,6 +1460,42 @@ export function renderUploadedRawVideoFrame(
     ctx.restore();
   }
 
-  drawStyleTexture(ctx, w, h, 'lofi-anime', colorGrade.vignette);
-  renderSubtitlesAndOverlays(ctx, w, h, currentTime, subtitles, overlays, subStyle);
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
+  drawStyleTexture(ctx, 540, 960, 'lofi-anime', colorGrade.vignette);
+  renderSubtitlesAndOverlays(ctx, 540, 960, currentTime, subtitles, overlays, subStyle);
+  ctx.restore();
+}
+
+/**
+ * Draws a non-exported Instagram Reels / TikTok safe-zone guide on the preview canvas
+ * so creators keep text overlays and captions clear of mobile UI buttons.
+ */
+export function drawReelsSafeZoneOverlay(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  ctx.save();
+  ctx.scale(w / 540, h / 960);
+  const VW = 540;
+  const VH = 960;
+
+  // Shaded danger zones: top status bar, right engagement icons, bottom caption/audio bar
+  ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+  ctx.fillRect(0, 0, VW, 110); // top
+  ctx.fillRect(VW - 86, 460, 86, 320); // right action buttons
+  ctx.fillRect(0, VH - 175, VW, 175); // bottom caption/music bar
+
+  // Safe zone dashed frame
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 5]);
+  ctx.strokeRect(24, 110, VW - 110, VH - 285);
+  ctx.setLineDash([]);
+
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+  ctx.textAlign = 'left';
+  ctx.fillText('REELS SAFE ZONE', 32, 128);
+  ctx.fillStyle = 'rgba(251, 113, 133, 0.85)';
+  ctx.fillText('IG CAPTION / UI AREA', 24, VH - 154);
+
+  ctx.restore();
 }

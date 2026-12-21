@@ -1,19 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, ArrowUpRight } from 'lucide-react';
+import { Play, Pause, ArrowUpRight, Volume2, VolumeX, CopyPlus } from 'lucide-react';
 import { StorySeries } from '../types/studio';
 import { CARTOON_STYLE_META } from '../data/presets';
 import { getPartTotalDuration, renderCartoonFrame } from '../engine/cartoonRenderer';
+import { StudioAudioEngine } from '../engine/audioEngine';
 
 interface ReelCardProps {
   series: StorySeries;
   onRemixInStudio: (seriesId: string, partIdx: number) => void;
+  onDuplicateSeries: (seriesId: string, partIdx: number) => void;
 }
 
-const ReelCard: React.FC<ReelCardProps> = ({ series, onRemixInStudio }) => {
+const ReelCard: React.FC<ReelCardProps> = ({ series, onRemixInStudio, onDuplicateSeries }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioRef = useRef<StudioAudioEngine | null>(null);
   const [partIdx, setPartIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(true);
   const timeRef = useRef(0);
+
+  useEffect(() => {
+    audioRef.current = new StudioAudioEngine();
+    return () => {
+      audioRef.current?.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (playing && !muted) {
+      audioRef.current?.start(series.audioMix, false);
+    } else {
+      audioRef.current?.stop();
+    }
+  }, [playing, muted, series.audioMix]);
 
   const part = series.parts[partIdx] || series.parts[0];
   const duration = getPartTotalDuration(part);
@@ -64,14 +83,24 @@ const ReelCard: React.FC<ReelCardProps> = ({ series, onRemixInStudio }) => {
         <canvas ref={canvasRef} width={360} height={640} className="w-full h-full object-cover block" />
         <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />
 
-        <button
-          type="button"
-          onClick={() => setPlaying((p) => !p)}
-          aria-label={playing ? 'Pause reel preview' : 'Play reel preview'}
-          className="absolute top-3 right-3 w-10 h-10 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer"
-        >
-          {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-        </button>
+        <div className="absolute top-3 right-3 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? 'Unmute preview audio' : 'Mute preview audio'}
+            className="w-9 h-9 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            aria-label={playing ? 'Pause reel preview' : 'Play reel preview'}
+            className="w-10 h-10 rounded-full bg-black/65 border border-white/15 text-white flex items-center justify-center hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer"
+          >
+            {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+          </button>
+        </div>
 
         <div className="absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
           <div className="min-w-0">
@@ -124,13 +153,23 @@ const ReelCard: React.FC<ReelCardProps> = ({ series, onRemixInStudio }) => {
           <span className="text-[11px] text-slate-400 font-mono-tabular">
             Code Rendered · {series.tokensUsed} tokens
           </span>
-          <button
-            type="button"
-            onClick={() => onRemixInStudio(series.id, partIdx)}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white hover:bg-amber-500 hover:text-slate-950 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            Edit in Studio <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onDuplicateSeries(series.id, partIdx)}
+              title="Duplicate as a fresh copy to remix without changing original"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-700 text-slate-300 hover:border-amber-500 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <CopyPlus className="w-3.5 h-3.5" /> Remix
+            </button>
+            <button
+              type="button"
+              onClick={() => onRemixInStudio(series.id, partIdx)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white hover:bg-amber-500 hover:text-slate-950 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Edit <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
     </article>
@@ -140,12 +179,14 @@ const ReelCard: React.FC<ReelCardProps> = ({ series, onRemixInStudio }) => {
 interface ReelFeedViewProps {
   seriesList: StorySeries[];
   onRemixInStudio: (seriesId: string, partIdx: number) => void;
+  onDuplicateSeries: (seriesId: string, partIdx: number) => void;
   onCreateNew: () => void;
 }
 
 export const ReelFeedView: React.FC<ReelFeedViewProps> = ({
   seriesList,
   onRemixInStudio,
+  onDuplicateSeries,
   onCreateNew,
 }) => {
   return (
@@ -174,7 +215,12 @@ export const ReelFeedView: React.FC<ReelFeedViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-6">
           {seriesList.map((series) => (
-            <ReelCard key={series.id} series={series} onRemixInStudio={onRemixInStudio} />
+            <ReelCard
+              key={series.id}
+              series={series}
+              onRemixInStudio={onRemixInStudio}
+              onDuplicateSeries={onDuplicateSeries}
+            />
           ))}
         </div>
       </div>

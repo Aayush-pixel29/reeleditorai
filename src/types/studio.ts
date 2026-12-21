@@ -1,4 +1,64 @@
-export type StudioTab = 'story' | 'raw' | 'feed' | 'mcp';
+export type StudioTab = 'story' | 'raw' | 'feed' | 'trends' | 'mcp' | 'settings';
+
+export type AgentRoleId = 'writer' | 'editor' | 'reviewer' | 'raw-stylist' | 'trend-watcher';
+
+export type AgentProviderMode = 'auto' | 'gemini' | 'ollama' | 'local';
+
+export interface AgentProfile {
+  id: AgentRoleId;
+  name: string;
+  roleTitle: string;
+  description: string;
+  enabled: boolean;
+  provider: AgentProviderMode;
+  systemPrompt: string;
+  skills: string[];
+}
+
+export interface AgentRunStep {
+  agentId: AgentRoleId;
+  agentName: string;
+  status: 'idle' | 'running' | 'done' | 'error';
+  summary: string;
+  tokensUsed: number;
+}
+
+export interface ReelReviewReport {
+  overallScore: number; // 0-100
+  hookScore: number; // 0-10
+  pacingScore: number; // 0-10
+  safeZoneScore: number; // 0-10
+  seoScore: number; // 0-10
+  verdict: string;
+  strengths: string[];
+  fixes: string[];
+}
+
+export interface ViralTrendReport {
+  generatedAt: string;
+  source: 'youtube-mcp' | 'reference-notes' | 'local-benchmark';
+  winningHooks: string[];
+  topTopics: string[];
+  optimalDurationSec: number;
+  recommendedStyle: CartoonStyle;
+  recommendedFont: string;
+  recommendedMusic: MusicTrackId;
+  managementSummary: string;
+  suggestedBriefs: {
+    title: string;
+    prompt: string;
+    style: CartoonStyle;
+    reason: string;
+  }[];
+}
+
+export interface StorageConfig {
+  mode: 'local-tunnel' | 'supabase' | 'manual';
+  tunnelBaseUrl: string;
+  supabaseUrl: string;
+  supabaseBucket: string;
+  supabaseAnonKey: string;
+}
 
 export type CartoonStyle =
   | 'lofi-anime'
@@ -15,7 +75,10 @@ export type SceneBackdrop =
   | 'forest-lanterns'
   | 'neon-alley'
   | 'cozy-bedroom'
-  | 'desert-highway';
+  | 'desert-highway'
+  | 'space-nebula'
+  | 'snowy-temple'
+  | 'ocean-sunset';
 
 export type CharacterArchetype =
   | 'robot'
@@ -23,7 +86,19 @@ export type CharacterArchetype =
   | 'detective'
   | 'cat'
   | 'traveler'
-  | 'astronaut';
+  | 'astronaut'
+  | 'ninja'
+  | 'wizard'
+  | 'chef';
+
+export type CharacterAction =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'jump'
+  | 'float'
+  | 'think'
+  | 'celebrate';
 
 export type CharacterMood =
   | 'curious'
@@ -128,6 +203,7 @@ export interface CartoonScene {
   character: CharacterArchetype;
   secondaryCharacter?: CharacterArchetype | 'none';
   mood: CharacterMood;
+  action?: CharacterAction;
   camera: CameraMotion;
   weather: WeatherEffect;
   palette: [string, string, string]; // sky/bg, mid, accent
@@ -201,7 +277,9 @@ export interface McpToolInfo {
 export interface McpConfig {
   serverUrl: string;
   authToken: string;
-  igAccountHandle: string;
+  channelHandle: string;
+  igAccountHandle?: string;
+  defaultVisibility: 'public' | 'unlisted' | 'private';
   defaultCaptionStyle: 'story-hook' | 'minimal' | 'seo-rich';
   autoIncludePartNumber: boolean;
 }

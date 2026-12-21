@@ -1,0 +1,20 @@
+{
+  "name": "3D Blocky Moral Lesson Story (Hindi)",
+  "referenceVideo": "style-reference/nSDavqCdAn4.mp4",
+  "durationSec": 158,
+  "aspectRatio": "9:16",
+  "resolution": "1080x1920",
+  "fps": 60,
+  "visualStyle": {
+    "characters": "Expressive blocky 3D characters with bold 2D facial expressions (shocked, sad, kind, determined)",
+    "environment": "Moody indoor/everyday scenes (dining hall, school, street, home) with warm/cool contrast",
+    "captions": "Centered bold 1-2 word white text with thick black outline (outline-bold)",
+    "pacing": "Fast narrative hook in first 3 seconds, complete story arc with emotional twist and clear life lesson at the end"
+  },
+  "audio": {
+    "language": "hi-IN",
+    "voice": "hi-IN-MadhurNeural",
+    "fallbackVoice": "hi-IN-SwaraNeural",
+    "mode": "Single complete video or Short (no forced Part 1/Part 2 split)"
+  }
+}

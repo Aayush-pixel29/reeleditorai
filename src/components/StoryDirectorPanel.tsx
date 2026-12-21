@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sparkles, Cpu, Plus, Layers, AlertTriangle, Check } from 'lucide-react';
 import { CartoonStyle, StorySeries } from '../types/studio';
 import { CARTOON_STYLE_META } from '../data/presets';
@@ -12,16 +12,25 @@ interface StoryDirectorPanelProps {
   onSelectSeries: (seriesId: string) => void;
   onSelectPart: (index: number) => void;
   onGenerateSeries: (prompt: string, partsCount: number, style: CartoonStyle, forceLocal?: boolean) => Promise<void>;
-  onAddNextPart: () => void;
+  onAddNextPart: (twist?: string) => void;
   isGenerating: boolean;
   errorState: { message: string; canFallbackLocal: boolean } | null;
   onClearError: () => void;
 }
 
 const STARTER_PROMPTS = [
-  'A stray delivery robot finds a glowing vinyl record in Tokyo rain',
-  'A midnight metro detective opens a letter dated 50 years ahead',
-  'A quiet lantern fox teaches 3 tiny lessons about patience',
+  {
+    label: 'Tokyo Rain Robot',
+    prompt: 'A stray delivery robot finds a glowing vinyl record in Tokyo rain',
+  },
+  {
+    label: '2076 Metro Letter',
+    prompt: 'A midnight metro detective opens a letter dated 50 years ahead',
+  },
+  {
+    label: 'Stoic Lantern Fox',
+    prompt: 'A quiet lantern fox teaches 3 tiny lessons about patience',
+  },
 ];
 
 export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
@@ -39,8 +48,14 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
   onClearError,
 }) => {
   const [prompt, setPrompt] = useState(activeSeries.premise);
-  const [partsCount, setPartsCount] = useState(3);
+  const [partsCount, setPartsCount] = useState(1);
   const [style, setStyle] = useState<CartoonStyle>(activeSeries.style);
+  const [nextPartTwist, setNextPartTwist] = useState('');
+
+  useEffect(() => {
+    setPrompt(activeSeries.premise);
+    setStyle(activeSeries.style);
+  }, [activeSeries.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,38 +64,38 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
   };
 
   return (
-    <aside className="w-full lg:w-[320px] xl:w-[340px] shrink-0 border-r border-slate-800/90 bg-[#10141D] flex flex-col h-full overflow-y-auto">
-      <div className="p-4 border-b border-slate-800/80">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold text-slate-100">Story Reel Generator</h2>
-          <div className="flex items-center p-0.5 bg-[#0B0E14] border border-slate-800 rounded-lg">
+    <aside className="w-full lg:w-[320px] xl:w-[340px] shrink-0 border-r border-white/[0.07] bg-[#111318] flex flex-col h-full overflow-y-auto">
+      <div className="p-4 border-b border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2 className="text-sm font-medium text-zinc-100 whitespace-nowrap">Story Generator</h2>
+          <div className="flex items-center p-0.5 bg-[#0c0d10] border border-white/[0.07] rounded-lg shrink-0">
             <button
               type="button"
               onClick={() => onEngineModeChange('ai')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 engineMode === 'ai'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-white/[0.12] text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Low-Token AI
+              AI
             </button>
             <button
               type="button"
               onClick={() => onEngineModeChange('local')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 engineMode === 'local'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-white/[0.12] text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Local · 0 Tokens
+              Local (0t)
             </button>
           </div>
         </div>
 
-        <p className="text-xs text-slate-400 leading-relaxed mb-3">
-          Animation frames render locally in code. AI is only used for compact multi-part scripts, or switch to Local for zero tokens.
+        <p className="text-xs text-zinc-400 leading-relaxed mb-3">
+          Visuals render locally. Use AI for compact Hindi or English scripts, or Local for zero tokens.
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -100,14 +115,14 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
 
           {/* Quick starter ideas */}
           <div className="flex flex-wrap gap-1.5">
-            {STARTER_PROMPTS.map((idea, idx) => (
+            {STARTER_PROMPTS.map((idea) => (
               <button
-                key={idx}
+                key={idea.label}
                 type="button"
-                onClick={() => setPrompt(idea)}
-                className="text-left text-[11px] text-slate-400 hover:text-amber-300 underline decoration-slate-700 hover:decoration-amber-400/60 underline-offset-2 transition-colors cursor-pointer"
+                onClick={() => setPrompt(idea.prompt)}
+                className="px-2 py-1 rounded-md bg-[#0B0E14] border border-slate-800 text-[11px] text-slate-300 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
               >
-                Idea {idx + 1}
+                {idea.label}
               </button>
             ))}
           </div>
@@ -123,6 +138,7 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
                 onChange={(e) => setPartsCount(Number(e.target.value))}
                 className="w-full rounded-lg bg-[#0B0E14] border border-slate-800 px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
               >
+                <option value={1}>1 Full Video / Short (No Parts)</option>
                 <option value={2}>2 Parts (24s)</option>
                 <option value={3}>3 Parts (36s)</option>
                 <option value={4}>4 Parts (48s)</option>
@@ -151,14 +167,13 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
           <button
             type="submit"
             disabled={isGenerating || !prompt.trim()}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50 transition-colors cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 transition-colors cursor-pointer"
           >
-            {engineMode === 'local' ? <Cpu className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
             {isGenerating
-              ? 'Planning Multi-Part Arc...'
+              ? 'Generating script...'
               : engineMode === 'local'
-                ? `Build ${partsCount}-Part Reel Locally (0 Tokens)`
-                : `Generate ${partsCount}-Part Series`}
+                ? `Build ${partsCount === 1 ? 'Full Short' : `${partsCount}-Part Series`} (0t)`
+                : `Generate ${partsCount === 1 ? 'Full Short' : `${partsCount}-Part Series`}`}
           </button>
         </form>
 
@@ -206,13 +221,24 @@ export const StoryDirectorPanel: React.FC<StoryDirectorPanelProps> = ({
           </div>
           <button
             type="button"
-            onClick={onAddNextPart}
+            onClick={() => {
+              onAddNextPart(nextPartTwist.trim() || undefined);
+              setNextPartTwist('');
+            }}
             title="Append a continuation part locally (0 tokens)"
             className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-700 text-slate-200 hover:border-amber-500 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-3 h-3" /> Add Part
           </button>
         </div>
+
+        <input
+          type="text"
+          value={nextPartTwist}
+          onChange={(e) => setNextPartTwist(e.target.value)}
+          placeholder="Optional twist for next part (e.g. a rival appears)..."
+          className="w-full mb-2.5 rounded-lg bg-[#0B0E14] border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+        />
 
         <div className="space-y-1.5">
           {activeSeries.parts.map((part, idx) => {

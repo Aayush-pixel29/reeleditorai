@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Upload, Wand2, Cpu, Scissors, RotateCcw, AlertTriangle } from 'lucide-react';
+import { Upload, Wand2, Cpu, Scissors, RotateCcw, AlertTriangle, Sparkles } from 'lucide-react';
 import { RawVideoProject } from '../types/studio';
 
 interface RawEditorPanelProps {
@@ -10,6 +10,7 @@ interface RawEditorPanelProps {
   onResetSample: () => void;
   onUpdateProject: (updater: (prev: RawVideoProject) => RawVideoProject) => void;
   onRunEditPrompt: (instruction: string, forceLocal?: boolean) => Promise<void>;
+  onMatchReferenceStyle: (presetId: string, referenceNotes: string) => void;
   isProcessing: boolean;
   errorState: { message: string; canFallbackLocal: boolean } | null;
   onClearError: () => void;
@@ -31,12 +32,15 @@ export const RawEditorPanel: React.FC<RawEditorPanelProps> = ({
   onResetSample,
   onUpdateProject,
   onRunEditPrompt,
+  onMatchReferenceStyle,
   isProcessing,
   errorState,
   onClearError,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [instruction, setInstruction] = useState('');
+  const [refPreset, setRefPreset] = useState('fast-hook-viral');
+  const [refNotes, setRefNotes] = useState('');
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -158,6 +162,38 @@ export const RawEditorPanel: React.FC<RawEditorPanelProps> = ({
               {q}
             </button>
           ))}
+        </div>
+
+        {/* YouTube Reference Style Matcher */}
+        <div className="mt-3.5 pt-3 border-t border-slate-800/80 space-y-2">
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-300">
+            <Sparkles className="w-3 h-3" />
+            Match YouTube Shorts Reference
+          </span>
+          <select
+            value={refPreset}
+            onChange={(e) => setRefPreset(e.target.value)}
+            className="w-full rounded-lg bg-[#0B0E14] border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200"
+          >
+            <option value="fast-hook-viral">Fast Viral Hook (1.15x · Bangers Karaoke)</option>
+            <option value="cinematic-storyteller">Cinematic Storyteller (Warm · Serif · Lo-Fi)</option>
+            <option value="noir-mystery">Noir Mystery (High Contrast · Typewriter)</option>
+            <option value="cozy-vlog">Cozy Aesthetic Vlog (Vintage Film · Acoustic)</option>
+          </select>
+          <input
+            type="text"
+            value={refNotes}
+            onChange={(e) => setRefNotes(e.target.value)}
+            placeholder="Optional IG Reel URL or style notes..."
+            className="w-full rounded-lg bg-[#0B0E14] border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-500"
+          />
+          <button
+            type="button"
+            onClick={() => onMatchReferenceStyle(refPreset, refNotes)}
+            className="w-full px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+          >
+            Apply Reference Style (0 Tokens)
+          </button>
         </div>
 
         {errorState && (

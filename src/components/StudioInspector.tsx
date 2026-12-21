@@ -13,6 +13,7 @@ import {
   CameraMotion,
   CartoonScene,
   CartoonStyle,
+  CharacterAction,
   CharacterArchetype,
   CharacterMood,
   ColorGrade,
@@ -468,11 +469,28 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
                     <label className="flex items-center justify-between gap-1">
-                      <span>Y Pos</span>
+                      <span>X ({ov.x}%)</span>
                       <input
                         type="range"
                         min={8}
-                        max={88}
+                        max={92}
+                        value={ov.x}
+                        onChange={(e) =>
+                          onUpdateOverlays(
+                            overlays.map((item) =>
+                              item.id === ov.id ? { ...item, x: Number(e.target.value) } : item
+                            )
+                          )
+                        }
+                        className="w-20 accent-amber-500"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-1">
+                      <span>Y ({ov.y}%)</span>
+                      <input
+                        type="range"
+                        min={8}
+                        max={92}
                         value={ov.y}
                         onChange={(e) =>
                           onUpdateOverlays(
@@ -485,7 +503,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                       />
                     </label>
                     <label className="flex items-center justify-between gap-1">
-                      <span>Size</span>
+                      <span>Size ({ov.fontSize})</span>
                       <input
                         type="range"
                         min={16}
@@ -501,6 +519,72 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                         className="w-20 accent-amber-500"
                       />
                     </label>
+                    <label className="flex items-center justify-between gap-1">
+                      <span>Color</span>
+                      <input
+                        type="color"
+                        value={ov.color}
+                        onChange={(e) =>
+                          onUpdateOverlays(
+                            overlays.map((item) =>
+                              item.id === ov.id ? { ...item, color: e.target.value } : item
+                            )
+                          )
+                        }
+                        className="w-7 h-5 rounded bg-transparent border border-slate-700 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px] text-slate-400 pt-1">
+                    <select
+                      value={ov.fontFamily}
+                      onChange={(e) =>
+                        onUpdateOverlays(
+                          overlays.map((item) =>
+                            item.id === ov.id ? { ...item, fontFamily: e.target.value } : item
+                          )
+                        )
+                      }
+                      className="col-span-1 bg-[#10141D] border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200"
+                    >
+                      {FONT_OPTIONS.map((f) => (
+                        <option key={f.id} value={f.family}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step={0.2}
+                      min={0}
+                      value={ov.start}
+                      onChange={(e) =>
+                        onUpdateOverlays(
+                          overlays.map((item) =>
+                            item.id === ov.id ? { ...item, start: Math.max(0, Number(e.target.value)) } : item
+                          )
+                        )
+                      }
+                      title="Start time (s)"
+                      className="bg-[#10141D] border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 font-mono-tabular"
+                    />
+                    <input
+                      type="number"
+                      step={0.2}
+                      min={0.2}
+                      value={ov.end}
+                      onChange={(e) =>
+                        onUpdateOverlays(
+                          overlays.map((item) =>
+                            item.id === ov.id
+                              ? { ...item, end: Math.max(item.start + 0.2, Number(e.target.value)) }
+                              : item
+                          )
+                        )
+                      }
+                      title="End time (s)"
+                      className="bg-[#10141D] border border-slate-800 rounded px-1.5 py-1 text-[10px] text-slate-200 font-mono-tabular"
+                    />
                   </div>
                 </div>
               ))}
@@ -515,7 +599,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               <div className="space-y-3 pb-4 border-b border-slate-800/80">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-slate-200">
-                    Scene {activeSceneIndex + 1} Code Animation
+                    Scene {activeSceneIndex + 1} Visuals
                   </h3>
                   <span className="text-[11px] text-emerald-400">0 Tokens</span>
                 </div>
@@ -555,6 +639,9 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                       <option value="neon-alley">Neon Alley</option>
                       <option value="cozy-bedroom">Cozy Bedroom</option>
                       <option value="desert-highway">Desert Highway</option>
+                      <option value="space-nebula">Space Nebula</option>
+                      <option value="snowy-temple">Snowy Temple</option>
+                      <option value="ocean-sunset">Ocean Sunset</option>
                     </select>
                   </div>
                   <div>
@@ -572,8 +659,30 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                       <option value="cat">Cat</option>
                       <option value="traveler">Traveler</option>
                       <option value="astronaut">Astronaut</option>
+                      <option value="ninja">Ninja</option>
+                      <option value="wizard">Wizard</option>
+                      <option value="chef">Chef</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Character Action / Motion</label>
+                  <select
+                    value={activeScene.action || 'idle'}
+                    onChange={(e) =>
+                      onUpdateActiveScene({ action: e.target.value as CharacterAction })
+                    }
+                    className="w-full rounded-lg bg-[#0B0E14] border border-slate-800 px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="idle">Idle Breathing</option>
+                    <option value="walk">Walk Across</option>
+                    <option value="run">Run / Dash</option>
+                    <option value="jump">Jump / Leap</option>
+                    <option value="float">Float (Zero-G)</option>
+                    <option value="think">Think (? Bubble)</option>
+                    <option value="celebrate">Celebrate (Sparkles)</option>
+                  </select>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
