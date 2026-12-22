@@ -359,7 +359,9 @@ export async function renderShortPipeline(options: {
       if (sidecarTranscript.length > 0 && options.captionLanguage !== 'hi') {
         cues = sliceTranscriptToCues(sidecarTranscript, sSec, eSec);
       }
-      if (cues.length === 0) {
+      // If transcript cues are missing or too sparse (< ~1 cue per 4s), re-transcribe from the audio slice
+      const minExpectedCues = Math.max(4, Math.floor((eSec - sSec) / 4));
+      if (cues.length < minExpectedCues) {
         const capResult = await generateClipCaptionsWithGemini({
           videoPath: workingVideoPath,
           startSec: clipInSec,
@@ -367,7 +369,9 @@ export async function renderShortPipeline(options: {
           languageMode: options.captionLanguage,
           workDir: options.workDir,
         });
-        cues = capResult.cues;
+        if (capResult.cues.length > cues.length) {
+          cues = capResult.cues;
+        }
       }
     }
 
