@@ -55,6 +55,7 @@ interface PreviewStageProps {
   preparingMotion: boolean;
   onGenerateMotion: () => Promise<void>;
   onTimelineChange: (next: Timeline) => void;
+  onVideoRendered?: () => void;
 }
 
 export function PreviewStage({
@@ -76,6 +77,7 @@ export function PreviewStage({
   preparingMotion,
   onGenerateMotion,
   onTimelineChange,
+  onVideoRendered,
 }: PreviewStageProps) {
   const playerRef = useRef<PlayerRef | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -186,6 +188,7 @@ export function PreviewStage({
         return;
       }
       setMotionResult({ mp4Url: data.mp4Url, mp4Filename: data.mp4Filename });
+      onVideoRendered?.();
     } catch {
       setMotionError('Network error rendering Remotion composition.');
     } finally {

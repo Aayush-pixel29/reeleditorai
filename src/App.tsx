@@ -3,6 +3,10 @@ import { ExternalLink, Youtube } from 'lucide-react';
 import { ChannelDrawer } from './components/ChannelDrawer';
 import { ChatAgentPanel } from './components/ChatAgentPanel';
 import { PreviewStage } from './components/PreviewStage';
+import {
+  VideoLibraryView,
+  type LibraryVideoItem,
+} from './components/VideoLibraryView';
 import type {
   CaptionTheme,
   ChatMessageRecord,
@@ -42,6 +46,9 @@ export default function App() {
   const [monitorMode, setMonitorMode] = useState<'source' | 'rendered' | 'motion'>('motion');
   const [motionTimeline, setMotionTimeline] = useState<Timeline | null>(null);
   const [preparingMotion, setPreparingMotion] = useState(false);
+  const [activeTab, setActiveTab] = useState<'studio' | 'videos'>('studio');
+  const [libraryVideos, setLibraryVideos] = useState<LibraryVideoItem[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
 
   const [activeTheme, setActiveTheme] = useState<CaptionTheme>('editorial-contrast');
   const [activeLayout, setActiveLayout] = useState<FramingLayout>('split-2up');
@@ -81,9 +88,10 @@ export default function App() {
         model: String(health.model || 'gemini-3.5-flash'),
       });
 
-      const [podRes, clipRes, ytRes] = await Promise.all([
+      const [podRes, clipRes, libRes, ytRes] = await Promise.all([
         fetch('/api/podcasts'),
         fetch('/api/clips'),
+        fetch('/api/exports/library'),
         fetch('/api/youtube/oauth/status'),
       ]);
 
@@ -124,6 +132,11 @@ export default function App() {
           setActiveRenderedId(clipData.clips[0].id);
           setMonitorMode('rendered');
         }
+      }
+
+      const libData = await libRes.json();
+      if (libRes.ok && Array.isArray(libData.videos)) {
+        setLibraryVideos(libData.videos as LibraryVideoItem[]);
       }
 
       const ytData = await ytRes.json();
@@ -367,9 +380,30 @@ export default function App() {
     });
   };
 
+  const refreshLibrary = async () => {
+    setLoadingLibrary(true);
+    try {
+      const res = await fetch('/api/exports/library');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.videos)) {
+        setLibraryVideos(data.videos as LibraryVideoItem[]);
+      }
+    } finally {
+      setLoadingLibrary(false);
+    }
+  };
+
+  const handleDeleteLibraryVideo = async (filename: string) => {
+    await fetch(`/api/exports/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+    setLibraryVideos((prev) => prev.filter((v) => v.filename !== filename));
+    const base = filename.replace(/\.mp4$/i, '');
+    setRenderedClips((prev) => prev.filter((c) => c.id !== base));
+  };
+
   const handleDeleteRendered = async (id: string) => {
     await fetch(`/api/clips/${id}`, { method: 'DELETE' });
     setRenderedClips((prev) => prev.filter((c) => c.id !== id));
+    setLibraryVideos((prev) => prev.filter((v) => v.filename !== `${id}.mp4`));
     if (activeRenderedId === id) setActiveRenderedId('');
   };
 
@@ -448,10 +482,36 @@ export default function App() {
     <div className="min-h-screen lg:h-screen w-screen flex flex-col bg-[#141415] text-[#ededed] lg:overflow-hidden">
       {/* Minimal OpenFilm-style Top Bar */}
       <header className="h-[52px] shrink-0 bg-[#0f0f10] border-b border-white/[0.08] px-5 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <span className="w-2 h-2 rounded-full bg-amber-500" />
           <span className="text-[14px] font-medium tracking-tight text-[#ededed]">CutCraft</span>
-          <span className="hidden sm:inline text-xs text-[#85858b]">Podcast Shorts</span>
+          <div className="inline-flex p-0.5 rounded-lg bg-[#19191b] border border-white/[0.08] ml-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('studio')}
+              className={`h-7 px-3 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                activeTab === 'studio'
+                  ? 'bg-[#2a2a2e] text-[#ededed]'
+                  : 'text-[#85858b] hover:text-[#ededed]'
+              }`}
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('videos');
+                void refreshLibrary();
+              }}
+              className={`h-7 px-3 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                activeTab === 'videos'
+                  ? 'bg-[#2a2a2e] text-[#ededed]'
+                  : 'text-[#85858b] hover:text-[#ededed]'
+              }`}
+            >
+              Videos ({libraryVideos.length})
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-3">
@@ -503,7 +563,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean 2-Pane OpenFilm Layout: Chat (Left) + Live 9:16 Stage (Right) */}
+      {/* Switch between 2-Pane Studio and Persistent Generated Videos Library */}
+      {activeTab === 'videos' ? (
+        <VideoLibraryView
+          videos={libraryVideos}
+          loading={loadingLibrary}
+          onRefresh={() => void refreshLibrary()}
+          onDelete={handleDeleteLibraryVideo}
+        />
+      ) : (
       <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[440px_1fr] xl:grid-cols-[480px_1fr]">
         <ChatAgentPanel
           messages={messages}
@@ -565,8 +633,10 @@ export default function App() {
           preparingMotion={preparingMotion}
           onGenerateMotion={() => handleGenerateMotion()}
           onTimelineChange={setMotionTimeline}
+          onVideoRendered={() => void refreshLibrary()}
         />
       </main>
+      )}
 
       <ChannelDrawer
         open={channelDrawerOpen}

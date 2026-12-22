@@ -931,6 +931,141 @@ app.post('/api/clips/render', async (req, res) => {
   }
 });
 
+/**
+ * Unified Generated Videos Library (`GET /api/exports/library`):
+ * Scans exports/ for EVERY rendered MP4 (Motion Remotion renders, FFmpeg Shorts, proofs)
+ * with exact timestamp, size, download URL (`?download=1`), and optional metadata.
+ */
+app.get('/api/exports/library', async (_req, res) => {
+  try {
+    await ensureStudioDirs();
+    const entries = await fs.readdir(EXPORTS_DIR, { withFileTypes: true });
+    const mp4Files = entries.filter(
+      (e) => e.isFile() && e.name.toLowerCase().endsWith('.mp4')
+    );
+
+    const items = [];
+    for (const file of mp4Files) {
+      const fullPath = path.join(EXPORTS_DIR, file.name);
+      const stat = await fs.stat(fullPath);
+      if (stat.size < 10_000) continue;
+
+      const base = file.name.replace(/\.mp4$/i, '');
+      const kind = file.name.startsWith('motion-')
+        ? 'motion'
+        : file.name.startsWith('proof-')
+          ? 'proof'
+          : 'short';
+
+      let title = base;
+      let durationSec = 0;
+      let width = 0;
+      let height = 0;
+      let qaScore: number | undefined;
+      let uploadedUrl: string | undefined;
+      let uploadedPrivacy: string | undefined;
+      let timelineUrl: string | undefined;
+      let openfilmUrl: string | undefined;
+
+      // Enrich from *-record.json (FFmpeg Shorts)
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(EXPORTS_DIR, `${base}-record.json`), 'utf8')
+        ) as RenderedShortRecord;
+        title = rec.review?.youtubeTitle || title;
+        durationSec = rec.review?.specs?.durationSec || 0;
+        width = rec.review?.specs?.width || 0;
+        height = rec.review?.specs?.height || 0;
+        qaScore = rec.review?.overallScore;
+        uploadedUrl = rec.uploadedUrl;
+        uploadedPrivacy = rec.uploadedPrivacy;
+        openfilmUrl = rec.openfilmUrl;
+      } catch {
+        // enrich from *-timeline.json (Remotion Motion renders)
+        try {
+          const tl = JSON.parse(
+            await fs.readFile(path.join(EXPORTS_DIR, `${base}-timeline.json`), 'utf8')
+          ) as Timeline;
+          title = tl.clipTitle || `${tl.style?.name || 'Motion'} (${tl.aspect})`;
+          durationSec = getTimelineDurationSec(tl);
+          const dims = getCompositionDimensions(tl.aspect);
+          width = dims.width;
+          height = dims.height;
+          timelineUrl = `/exports/${base}-timeline.json`;
+        } catch {
+          // plain mp4 file
+        }
+      }
+
+      if (!durationSec || !width) {
+        try {
+          const probe = await probeMedia(fullPath);
+          durationSec = probe.durationSec;
+          width = probe.width;
+          height = probe.height;
+        } catch {
+          // leave 0
+        }
+      }
+
+      items.push({
+        filename: file.name,
+        title,
+        kind,
+        sizeBytes: stat.size,
+        durationSec,
+        width,
+        height,
+        qaScore,
+        mp4Url: `/exports/${encodeURIComponent(file.name)}`,
+        downloadUrl: `/exports/${encodeURIComponent(file.name)}?download=1`,
+        timelineUrl,
+        openfilmUrl,
+        uploadedUrl,
+        uploadedPrivacy,
+        createdAt: stat.mtime.toISOString(),
+      });
+    }
+
+    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return res.json({ ok: true, videos: items });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to list generated videos.',
+    });
+  }
+});
+
+/**
+ * Deletes a generated MP4 and its sidecar metadata safely (strict filename regex, no path traversal).
+ */
+app.delete('/api/exports/:filename', async (req, res) => {
+  try {
+    const raw = String(req.params.filename || '');
+    const clean = path.basename(raw);
+    if (!/^[a-zA-Z0-9._-]+\.mp4$/i.test(clean)) {
+      return res.status(400).json({ ok: false, error: 'Invalid video filename.' });
+    }
+    const base = clean.replace(/\.mp4$/i, '');
+    await Promise.all([
+      fs.unlink(path.join(EXPORTS_DIR, clean)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}-record.json`)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}-timeline.json`)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}-sheet.jpg`)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}.ass`)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}.vtt`)).catch(() => undefined),
+      fs.unlink(path.join(EXPORTS_DIR, `${base}.film.html`)).catch(() => undefined),
+    ]);
+    return res.json({ ok: true, deleted: clean });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete video.',
+    });
+  }
+});
+
 app.get('/api/clips', async (_req, res) => {
   try {
     await ensureStudioDirs();
