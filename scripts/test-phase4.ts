@@ -3,7 +3,7 @@
  * and Director rules enforcement.
  */
 import assert from 'node:assert/strict';
-import { REFERENCE_TIMELINE_FULL } from '../remotion/referenceTimeline.js';
+import { REFERENCE_TIMELINE_FULL } from '../tests/fixtures/referenceTimeline.js';
 import { patchTimelineFromChat } from '../server/directorAgent.js';
 
 function main() {

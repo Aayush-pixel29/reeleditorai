@@ -17,12 +17,14 @@ type BoardSceneProps = {
 /**
  * 2D editorial idea board on warm off-white (#F5F2EB) with tiles spreading from
  * center, animated SVG connector lines drawing between related ideas, and a
- * virtual camera sliding/zooming between nodes using spring({ damping: 200 }).
+ * virtual camera driven by explicit Timeline JSON `camera.keyframes`.
  */
 export const BoardSceneComponent: React.FC<BoardSceneProps> = ({ scene, style }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
   const nodes = scene.nodes;
+  const sceneSec = frame / fps;
+  const totalSec = durationInFrames / fps;
 
   const spreadProgress = spring({
     frame,
@@ -30,31 +32,42 @@ export const BoardSceneComponent: React.FC<BoardSceneProps> = ({ scene, style })
     config: { damping: 200 },
   });
 
-  // Virtual camera moves smoothly across nodes over the scene duration
-  const segmentLen = Math.max(1, durationInFrames / Math.max(1, nodes.length - 1));
-  const segIndex = Math.min(
-    Math.max(0, nodes.length - 2),
-    Math.floor(frame / segmentLen)
-  );
-  const localFrame = frame - segIndex * segmentLen;
-  const moveProgress = spring({
-    frame: localFrame,
-    fps,
-    config: { damping: 200 },
-  });
+  // Derive camera keyframes from Timeline JSON when provided, else auto-derive from nodes
+  const rawKeyframes =
+    scene.camera?.keyframes && scene.camera.keyframes.length > 0
+      ? [...scene.camera.keyframes].sort((a, b) => a.at - b.at)
+      : nodes.map((n, i) => ({
+          at: Number(((i / Math.max(1, nodes.length - 1)) * totalSec).toFixed(2)),
+          x: n.x,
+          y: n.y,
+          scale: i === 0 ? 0.94 : 1.05,
+        }));
 
-  const fromNode = nodes[segIndex] || { x: 0, y: 0 };
-  const toNode = nodes[Math.min(nodes.length - 1, segIndex + 1)] || fromNode;
-  const camX = interpolate(moveProgress, [0, 1], [fromNode.x, toNode.x]);
-  const camY = interpolate(moveProgress, [0, 1], [fromNode.y, toNode.y]);
-  const camZoom = interpolate(
-    frame,
-    [0, durationInFrames * 0.45, durationInFrames],
-    [0.92, 1.04, 1.08],
-    { extrapolateRight: 'clamp' }
-  );
+  // Find active keyframe segment and apply damped spring ease
+  let kfIdx = 0;
+  for (let i = 0; i < rawKeyframes.length - 1; i += 1) {
+    if (sceneSec >= rawKeyframes[i].at) {
+      kfIdx = i;
+    }
+  }
+  const fromKf = rawKeyframes[kfIdx];
+  const toKf = rawKeyframes[Math.min(rawKeyframes.length - 1, kfIdx + 1)];
+  const segStartFrame = Math.round(fromKf.at * fps);
+  const segProgress =
+    toKf.at > fromKf.at
+      ? spring({
+          frame: Math.max(0, frame - segStartFrame),
+          fps,
+          config: { damping: 200 },
+          durationInFrames: Math.max(12, Math.round((toKf.at - fromKf.at) * fps)),
+        })
+      : 1;
 
-  const lineDraw = interpolate(frame, [fps * 0.4, durationInFrames * 0.85], [0, 1], {
+  const camX = interpolate(segProgress, [0, 1], [fromKf.x, toKf.x]);
+  const camY = interpolate(segProgress, [0, 1], [fromKf.y, toKf.y]);
+  const camZoom = interpolate(segProgress, [0, 1], [fromKf.scale, toKf.scale]);
+
+  const lineDraw = interpolate(frame, [fps * 0.35, durationInFrames * 0.85], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -113,7 +126,7 @@ export const BoardSceneComponent: React.FC<BoardSceneProps> = ({ scene, style })
                   strokeLinecap="round"
                   strokeDasharray={dist}
                   strokeDashoffset={dist * (1 - lineDraw)}
-                  opacity={0.78}
+                  opacity={0.82}
                 />
               );
             })}
@@ -140,9 +153,7 @@ export const BoardSceneComponent: React.FC<BoardSceneProps> = ({ scene, style })
                 borderRadius: 18,
                 backgroundColor: isAccent ? style.accent : '#FFFFFF',
                 color: isAccent ? '#FFFFFF' : style.inkDark,
-                border: isAccent
-                  ? 'none'
-                  : '1.5px solid rgba(22, 22, 24, 0.12)',
+                border: isAccent ? 'none' : '1.5px solid rgba(22, 22, 24, 0.12)',
                 boxShadow: '0 18px 40px rgba(22, 22, 24, 0.08)',
               }}
             >

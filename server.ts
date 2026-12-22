@@ -23,9 +23,14 @@ import {
   renderPodcastShort,
   sanitizeMediaFilename,
   sliceTranscriptToCues,
+  transcribeWithFasterWhisper,
   writeAssSubtitles,
   type YouTubeLinkDescriptor,
 } from './server/ffmpegClipper.js';
+import {
+  analyzeClipVisuals,
+  buildReferenceStyleProfile,
+} from './server/visualAnalysis.js';
 import {
   analyzeReferenceStyleVideo,
   renderShortPipeline,
@@ -40,6 +45,7 @@ import {
   TimelineSchema,
   getCompositionDimensions,
   getTimelineDurationSec,
+  type TimedWord,
   type Timeline,
 } from './src/types/timeline.js';
 import {
@@ -475,6 +481,214 @@ app.post('/api/styles/analyze', async (req, res) => {
     if (tempPath) {
       await fs.unlink(tempPath).catch(() => undefined);
     }
+  }
+});
+
+/**
+ * Multi-frame ReferenceStyleProfile extracted from style-reference/reference.mp4 (cached).
+ */
+app.get('/api/styles/reference-profile', async (_req, res) => {
+  try {
+    const refPath = path.join(STYLE_DIR, 'reference.mp4');
+    await fs.access(refPath);
+    const profile = await buildReferenceStyleProfile({
+      referenceVideoPath: refPath,
+      cacheDir: path.join(STYLE_DIR, '.cache'),
+    });
+    return res.json({ ok: true, profile });
+  } catch (err) {
+    return res.status(404).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Reference video not found in style-reference/reference.mp4',
+    });
+  }
+});
+
+/**
+ * REAL MOTION PIPELINE (`POST /api/motion/prepare`):
+ * Materializes the ACTUAL selected podcast clip starting at local time 0:00,
+ * extracts real word timings, analyzes shot cuts, loads ReferenceStyleProfile,
+ * and invokes the Gemini Director Agent to generate a validated clip-specific Timeline.
+ */
+app.post('/api/motion/prepare', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const {
+      sourceFilename,
+      title = 'Podcast Clip',
+      startSec = 0,
+      endSec = 40,
+      aspect = '16:9',
+      styleId = 'editorial-warm',
+      userNote = '',
+    } = req.body ?? {};
+
+    if (typeof sourceFilename !== 'string' || !sourceFilename.trim()) {
+      return res.status(400).json({ ok: false, error: 'Select a podcast source first.' });
+    }
+
+    const safeSource = sanitizeMediaFilename(sourceFilename);
+    const sourcePath = path.join(RAW_VIDEO_DIR, safeSource);
+    await fs.access(sourcePath);
+
+    const sSec = Math.max(0, Number(startSec) || 0);
+    const eSec = Math.max(sSec + 4, Math.min(sSec + MAX_SHORT_SEC, Number(endSec) || sSec + 40));
+    const clipDur = Number((eSec - sSec).toFixed(2));
+
+    const clipWorkDir = path.join(RAW_VIDEO_DIR, 'work');
+    await fs.mkdir(clipWorkDir, { recursive: true });
+    const clipId = `clip-${Date.now()}`;
+    const localClipName = `${clipId}.mp4`;
+    const localClipPath = path.join(clipWorkDir, localClipName);
+    const localClipUrl = `/raw-video/work/${localClipName}`;
+
+    // Step 1: Materialize ONLY the selected clip starting at local time 0:00
+    let transcriptSegments: TranscriptSegment[] = [];
+    if (safeSource.endsWith('.ytlink.json')) {
+      const desc = JSON.parse(await fs.readFile(sourcePath, 'utf8')) as YouTubeLinkDescriptor;
+      if (desc.transcriptFile) {
+        try {
+          transcriptSegments = JSON.parse(
+            await fs.readFile(path.join(RAW_VIDEO_DIR, desc.transcriptFile), 'utf8')
+          ) as TranscriptSegment[];
+        } catch {
+          transcriptSegments = [];
+        }
+      }
+      const section = await downloadYouTubeClipSection({
+        youtubeUrl: desc.youtubeUrl,
+        youtubeId: desc.youtubeId,
+        startSec: sSec,
+        endSec: eSec,
+        workDir: clipWorkDir,
+      });
+      await fs.rename(section.sliceVideoPath, localClipPath);
+    } else {
+      // Trim local podcast file cleanly with -threads 1 -preset ultrafast so clip starts at t=0
+      const { execFile } = await import('node:child_process');
+      const { promisify } = await import('node:util');
+      await promisify(execFile)(
+        'ffmpeg',
+        [
+          '-y',
+          '-ss',
+          sSec.toFixed(2),
+          '-t',
+          clipDur.toFixed(2),
+          '-i',
+          sourcePath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-threads',
+          '1',
+          '-crf',
+          '23',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          localClipPath,
+        ],
+        { timeout: 120000 }
+      );
+    }
+
+    const clipProbe = await probeMedia(localClipPath);
+    const actualDur = Number(Math.max(4, clipProbe.durationSec || clipDur).toFixed(2));
+
+    // Step 2: Build real word-level timings relative to clip local time 0
+    const words: TimedWord[] = [];
+    for (const seg of transcriptSegments) {
+      if (seg.endSec <= sSec || seg.startSec >= eSec) continue;
+      for (const w of seg.words || []) {
+        if (w.endSec <= sSec || w.startSec >= eSec) continue;
+        words.push({
+          word: w.word,
+          startSec: Number(Math.max(0, w.startSec - sSec).toFixed(3)),
+          endSec: Number(Math.min(actualDur, w.endSec - sSec).toFixed(3)),
+          speaker: seg.speaker,
+        });
+      }
+    }
+
+    // Fallback to faster-whisper (`word_timestamps=True`) if transcript lacked real word timing
+    if (words.length < 4) {
+      try {
+        const fwSegs = await transcribeWithFasterWhisper(localClipPath);
+        for (const seg of fwSegs) {
+          for (const w of seg.words || []) {
+            words.push({
+              word: w.word,
+              startSec: w.startSec,
+              endSec: Math.min(actualDur, w.endSec),
+              speaker: seg.speaker,
+            });
+          }
+        }
+      } catch {
+        // Explicit transparency: leave words empty instead of fabricating timings
+      }
+    }
+
+    // Step 3: Shot detection + cached ReferenceStyleProfile
+    const visualAnalysis = await analyzeClipVisuals(localClipPath);
+    let referenceStyle = undefined;
+    try {
+      const refPath = path.join(STYLE_DIR, 'reference.mp4');
+      await fs.access(refPath);
+      referenceStyle = await buildReferenceStyleProfile({
+        referenceVideoPath: refPath,
+        cacheDir: path.join(STYLE_DIR, '.cache'),
+      });
+    } catch {
+      referenceStyle = undefined;
+    }
+
+    const presets = await listStylePresets(path.join(STYLE_DIR, 'presets'));
+    const chosenStyle =
+      presets.find((p) => p.id === styleId) ||
+      presets[0] || {
+        id: 'editorial-warm',
+        name: 'Editorial Warm',
+        backgroundDark: '#070708',
+        backgroundLight: '#F5F2EB',
+        inkDark: '#161618',
+        inkLight: '#F5F2EB',
+        accent: '#D9483B',
+        handle: '@cutcraft',
+      };
+
+    // Step 4: Gemini Director generates a real clip-duration Timeline pointing to local clip URL
+    const timeline = await generateTimelineWithDirector({
+      sourceUrl: `http://${HOST}:${PORT}${localClipUrl}`,
+      clipTitle: String(title),
+      sourceStartSec: sSec,
+      sourceEndSec: eSec,
+      durationSec: actualDur,
+      aspect: aspect === '9:16' ? '9:16' : '16:9',
+      words,
+      visualAnalysis,
+      referenceStyle,
+      style: chosenStyle,
+      userNote: String(userNote || ''),
+    });
+
+    return res.json({
+      ok: true,
+      timeline,
+      localClipUrl,
+      visualAnalysis,
+      wordCount: words.length,
+    });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to prepare motion timeline for clip.',
+    });
   }
 });
 

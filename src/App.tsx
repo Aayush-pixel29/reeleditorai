@@ -13,6 +13,7 @@ import type {
   RenderedShortRecord,
   StyleProfile,
 } from './types/studio';
+import type { Timeline } from './types/timeline';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -39,6 +40,8 @@ export default function App() {
   const [renderedClips, setRenderedClips] = useState<RenderedShortRecord[]>([]);
   const [activeRenderedId, setActiveRenderedId] = useState('');
   const [monitorMode, setMonitorMode] = useState<'source' | 'rendered' | 'motion'>('motion');
+  const [motionTimeline, setMotionTimeline] = useState<Timeline | null>(null);
+  const [preparingMotion, setPreparingMotion] = useState(false);
 
   const [activeTheme, setActiveTheme] = useState<CaptionTheme>('editorial-contrast');
   const [activeLayout, setActiveLayout] = useState<FramingLayout>('split-2up');
@@ -297,13 +300,48 @@ export default function App() {
     }
   };
 
+  const handleGenerateMotion = async (candidateOverride?: ClipCandidate) => {
+    const target = candidateOverride || previewCandidate;
+    if (!selectedPodcastName || !target) return;
+    setPreparingMotion(true);
+    setErrorBanner('');
+    setMonitorMode('motion');
+    try {
+      const res = await fetch('/api/motion/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceFilename: selectedPodcastName,
+          title: target.title,
+          startSec: target.startSec,
+          endSec: target.endSec,
+          aspect: '16:9',
+          styleId: 'editorial-warm',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'Failed to generate motion timeline.');
+        return;
+      }
+      setMotionTimeline(data.timeline as Timeline);
+      pushMessage({
+        id: uid('a-motion'),
+        role: 'assistant',
+        text: `Generated a ${data.timeline.scenes.length}-scene motion timeline (${(target.endSec - target.startSec).toFixed(1)}s) from the actual clip footage with ${data.wordCount} word timings. Click any scene pill to seek or type edits below the player.`,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {
+      setErrorBanner('Network error calling /api/motion/prepare.');
+    } finally {
+      setPreparingMotion(false);
+    }
+  };
+
   const handleRenderCandidate = (cand: ClipCandidate) => {
     setPreviewCandidate(cand);
     setActiveLayout(cand.recommendedLayout);
-    void handleSendChat(
-      `Cut clip ${cand.rank} ("${cand.title}") in ${activeTheme} style`,
-      cand.id
-    );
+    void handleGenerateMotion(cand);
   };
 
   const handleDeleteRendered = async (id: string) => {
@@ -499,6 +537,10 @@ export default function App() {
           isStaticHost={isStaticHost}
           onUploadActive={handleUploadActive}
           onApprovePublish={handleApprovePublish}
+          timeline={motionTimeline}
+          preparingMotion={preparingMotion}
+          onGenerateMotion={() => handleGenerateMotion()}
+          onTimelineChange={setMotionTimeline}
         />
       </main>
 

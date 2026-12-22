@@ -2,7 +2,7 @@ import React from 'react';
 import { Composition } from 'remotion';
 import { getCompositionDimensions, getTimelineDurationSec } from '../src/types/timeline';
 import { MotionPodcastComposition } from './MotionPodcastComposition';
-import { REFERENCE_TIMELINE_FULL } from './referenceTimeline';
+import { REFERENCE_TIMELINE_FULL } from '../tests/fixtures/referenceTimeline';
 
 export const RemotionRoot: React.FC = () => {
   const dims = getCompositionDimensions(REFERENCE_TIMELINE_FULL.aspect);

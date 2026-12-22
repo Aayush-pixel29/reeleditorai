@@ -12,7 +12,6 @@ import {
   Upload,
 } from 'lucide-react';
 import { MotionPodcastComposition } from '../../remotion/MotionPodcastComposition';
-import { REFERENCE_TIMELINE_FULL } from '../../remotion/referenceTimeline';
 import {
   getCompositionDimensions,
   getTimelineDurationSec,
@@ -49,6 +48,10 @@ interface PreviewStageProps {
   isStaticHost: boolean;
   onUploadActive: () => Promise<void>;
   onApprovePublish: (videoId: string, clipId: string) => Promise<void>;
+  timeline: Timeline | null;
+  preparingMotion: boolean;
+  onGenerateMotion: () => Promise<void>;
+  onTimelineChange: (next: Timeline) => void;
 }
 
 export function PreviewStage({
@@ -66,14 +69,17 @@ export function PreviewStage({
   isStaticHost,
   onUploadActive,
   onApprovePublish,
+  timeline,
+  preparingMotion,
+  onGenerateMotion,
+  onTimelineChange,
 }: PreviewStageProps) {
   const playerRef = useRef<PlayerRef | null>(null);
   const [uploading, setUploading] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
 
-  // Live Remotion Motion-Graphics Timeline + Undo Stack
-  const [timeline, setTimeline] = useState<Timeline>(REFERENCE_TIMELINE_FULL);
+  // Undo Stack for live chat edits against the REAL generated timeline
   const [undoStack, setUndoStack] = useState<Timeline[]>([]);
   const [patchDraft, setPatchDraft] = useState('');
   const [patching, setPatching] = useState(false);
@@ -81,9 +87,9 @@ export function PreviewStage({
   const [motionResult, setMotionResult] = useState<{ mp4Url: string; mp4Filename: string } | null>(null);
   const [motionError, setMotionError] = useState('');
 
-  const dims = getCompositionDimensions(timeline.aspect);
-  const totalSec = getTimelineDurationSec(timeline);
-  const durationInFrames = Math.max(1, Math.round(totalSec * timeline.fps));
+  const dims = timeline ? getCompositionDimensions(timeline.aspect) : { width: 1920, height: 1080 };
+  const totalSec = timeline ? getTimelineDurationSec(timeline) : 0;
+  const durationInFrames = timeline ? Math.max(1, Math.round(totalSec * timeline.fps)) : 1;
 
   const previewStart = previewCandidate?.startSec ?? 0;
   const previewEnd = previewCandidate?.endSec ?? Math.min(38, selectedPodcast?.durationSec || 38);
@@ -110,7 +116,7 @@ export function PreviewStage({
 
   const handlePatchTimeline = async () => {
     const clean = patchDraft.trim();
-    if (!clean) return;
+    if (!clean || !timeline) return;
     setPatching(true);
     setMotionError('');
     try {
@@ -125,7 +131,7 @@ export function PreviewStage({
         return;
       }
       setUndoStack((prev) => [...prev, timeline]);
-      setTimeline(data.timeline as Timeline);
+      onTimelineChange(data.timeline as Timeline);
       setPatchDraft('');
     } catch {
       setMotionError('Network error patching timeline.');
@@ -138,10 +144,11 @@ export function PreviewStage({
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
-    setTimeline(prev);
+    onTimelineChange(prev);
   };
 
   const handleRenderMotion = async () => {
+    if (!timeline) return;
     setMotionRendering(true);
     setMotionError('');
     try {
@@ -177,7 +184,7 @@ export function PreviewStage({
                 : 'text-[#85858b] hover:text-[#ededed]'
             }`}
           >
-            Motion scenes ({timeline.aspect})
+            Motion scenes{timeline ? ` (${timeline.aspect})` : ''}
           </button>
           <button
             type="button"
@@ -203,7 +210,7 @@ export function PreviewStage({
           </button>
         </div>
 
-        {monitorMode === 'motion' && (
+        {monitorMode === 'motion' && timeline && (
           <span className="text-xs font-mono-tabular text-[#a1a1a6]">
             {dims.width}×{dims.height} · {totalSec.toFixed(1)}s · {timeline.scenes.length} scenes
           </span>
@@ -220,7 +227,36 @@ export function PreviewStage({
       {/* Main Stage */}
       <div className="flex-1 flex flex-col items-center justify-center min-h-[380px] gap-4">
         {monitorMode === 'motion' ? (
-          <div className="w-full max-w-[760px] space-y-3">
+          !timeline ? (
+            <div className="w-full max-w-[540px] rounded-2xl bg-[#19191b] border border-white/[0.08] p-8 text-center space-y-4">
+              <div className="space-y-1.5">
+                <h2 className="text-sm font-medium text-[#ededed]">
+                  {preparingMotion
+                    ? 'Materializing clip & directing scenes...'
+                    : previewCandidate
+                      ? `Ready to edit "${previewCandidate.title}"`
+                      : 'Select a podcast clip to generate a motion edit'}
+                </h2>
+                <p className="text-xs text-[#85858b] leading-relaxed">
+                  {previewCandidate
+                    ? `Downloads only ${fmtTime(previewCandidate.startSec)}–${fmtTime(previewCandidate.endSec)} (${Math.round(previewCandidate.endSec - previewCandidate.startSec)}s), extracts word timings, detects shots, and runs the Gemini Director.`
+                    : 'Paste a YouTube podcast URL in the chat and pick any viral clip card. No hardcoded demo timeline is shown.'}
+                </p>
+              </div>
+              {previewCandidate && (
+                <button
+                  type="button"
+                  disabled={preparingMotion || isStaticHost}
+                  onClick={() => void onGenerateMotion()}
+                  className="h-9 px-4 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {preparingMotion && <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.6} />}
+                  {preparingMotion ? 'Directing timeline...' : 'Generate motion edit'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="w-full max-w-[760px] space-y-3">
             <div className="rounded-2xl overflow-hidden border border-white/[0.1] bg-[#070708]">
               <Player
                 ref={playerRef}
@@ -316,7 +352,8 @@ export function PreviewStage({
             {motionError && (
               <div className="text-xs text-[#e5484d]">{motionError}</div>
             )}
-          </div>
+            </div>
+          )
         ) : monitorMode === 'rendered' ? (
           activeRendered ? (
             <div className="w-full max-w-[320px] aspect-[9/16] rounded-2xl bg-black border border-white/[0.1] overflow-hidden relative">

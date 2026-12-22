@@ -1,4 +1,4 @@
-import type { Timeline } from '../src/types/timeline';
+import type { Timeline } from '../../src/types/timeline';
 
 export const EDITORIAL_WARM_STYLE = {
   id: 'editorial-warm',
@@ -12,31 +12,31 @@ export const EDITORIAL_WARM_STYLE = {
 };
 
 const SAMPLE_WORDS = [
-  { word: 'How', startSec: 0.4, endSec: 0.9 },
-  { word: 'do', startSec: 0.9, endSec: 1.3 },
-  { word: 'you', startSec: 1.3, endSec: 1.7 },
-  { word: 'become', startSec: 1.7, endSec: 2.3 },
-  { word: 'a', startSec: 2.3, endSec: 2.6 },
-  { word: 'person', startSec: 2.6, endSec: 3.1 },
-  { word: 'who', startSec: 3.1, endSec: 3.5 },
-  { word: 'gets', startSec: 3.5, endSec: 4.1 },
-  { word: 'okay', startSec: 8.5, endSec: 9.1 },
-  { word: 'you', startSec: 9.1, endSec: 9.6 },
-  { word: 'ready?', startSec: 9.6, endSec: 10.4 },
-  { word: 'Be', startSec: 11.4, endSec: 12.1 },
-  { word: 'bored', startSec: 12.1, endSec: 13.0 },
-  { word: 'and', startSec: 13.4, endSec: 14.0 },
-  { word: 'do', startSec: 14.0, endSec: 14.6 },
-  { word: 'nothing', startSec: 14.6, endSec: 15.8 },
-  { word: 'when', startSec: 33.4, endSec: 34.0 },
-  { word: 'that', startSec: 34.0, endSec: 34.6 },
-  { word: 'network', startSec: 34.6, endSec: 35.3 },
-  { word: 'is', startSec: 35.3, endSec: 35.8 },
-  { word: 'active', startSec: 35.8, endSec: 36.6 },
+  { word: 'How', startSec: 0.4, endSec: 0.9, speaker: 'Host' },
+  { word: 'do', startSec: 0.9, endSec: 1.3, speaker: 'Host' },
+  { word: 'you', startSec: 1.3, endSec: 1.7, speaker: 'Host' },
+  { word: 'become', startSec: 1.7, endSec: 2.3, speaker: 'Host' },
+  { word: 'a', startSec: 2.3, endSec: 2.6, speaker: 'Host' },
+  { word: 'person', startSec: 2.6, endSec: 3.1, speaker: 'Host' },
+  { word: 'who', startSec: 3.1, endSec: 3.5, speaker: 'Host' },
+  { word: 'gets', startSec: 3.5, endSec: 4.1, speaker: 'Host' },
+  { word: 'okay', startSec: 8.5, endSec: 9.1, speaker: 'Guest' },
+  { word: 'you', startSec: 9.1, endSec: 9.6, speaker: 'Guest' },
+  { word: 'ready?', startSec: 9.6, endSec: 10.4, speaker: 'Guest' },
+  { word: 'Be', startSec: 11.4, endSec: 12.1, speaker: 'Guest' },
+  { word: 'bored', startSec: 12.1, endSec: 13.0, speaker: 'Guest' },
+  { word: 'and', startSec: 13.4, endSec: 14.0, speaker: 'Guest' },
+  { word: 'do', startSec: 14.0, endSec: 14.6, speaker: 'Guest' },
+  { word: 'nothing', startSec: 14.6, endSec: 15.8, speaker: 'Guest' },
+  { word: 'when', startSec: 33.4, endSec: 34.0, speaker: 'Guest' },
+  { word: 'that', startSec: 34.0, endSec: 34.6, speaker: 'Guest' },
+  { word: 'network', startSec: 34.6, endSec: 35.3, speaker: 'Guest' },
+  { word: 'is', startSec: 35.3, endSec: 35.8, speaker: 'Guest' },
+  { word: 'active', startSec: 35.8, endSec: 36.6, speaker: 'Guest' },
 ];
 
 /**
- * Full 41.6s 16:9 reference-structure timeline matching all 9 segments.
+ * TEST FIXTURE ONLY — Never used as the default production timeline in PreviewStage.
  */
 export const REFERENCE_TIMELINE_FULL: Timeline = {
   aspect: '16:9',
@@ -101,6 +101,13 @@ export const REFERENCE_TIMELINE_FULL: Timeline = {
         { id: 'n2', text: 'new ideas', x: 180, y: 120, tone: 'accent' },
         { id: 'n3', text: 'Often come', x: 760, y: -20, tone: 'dark' },
       ],
+      camera: {
+        keyframes: [
+          { at: 0, x: -320, y: -20, scale: 0.94 },
+          { at: 2.6, x: 180, y: 110, scale: 1.04 },
+          { at: 5.5, x: 740, y: -10, scale: 1.08 },
+        ],
+      },
     },
     {
       id: 's6-reveal',
