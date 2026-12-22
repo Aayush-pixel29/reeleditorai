@@ -111,3 +111,35 @@ export interface AgentStepState {
   status: 'idle' | 'running' | 'done' | 'error';
   detail: string;
 }
+
+export interface ChatActivityStep {
+  label: string;
+  status: 'done' | 'skipped' | 'error';
+  detail: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  steps?: ChatActivityStep[];
+  candidates?: ClipCandidate[];
+  podcastTitle?: string;
+  renderedClip?: RenderedShortRecord;
+  uploaded?: {
+    videoId: string;
+    url: string;
+    privacyStatus: string;
+  };
+  styleSummary?: string;
+  createdAt: string;
+}
+
+export interface StyleProfile {
+  id: string;
+  name: string;
+  captionTheme: CaptionTheme;
+  recommendedLayout: FramingLayout;
+  summary: string;
+  sourceFilename?: string;
+}

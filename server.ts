@@ -27,9 +27,10 @@ import {
   type YouTubeLinkDescriptor,
 } from './server/ffmpegClipper.js';
 import {
-  writeOpenFilmProjectHtml,
-  writeOpenFilmVtt,
-} from './server/openfilmProtocol.js';
+  analyzeReferenceStyleVideo,
+  renderShortPipeline,
+  runChatTurn,
+} from './server/chatAgent.js';
 import {
   generateClipCaptionsWithGemini,
   generateGeminiBroll,
@@ -58,6 +59,7 @@ const isProd = process.env.NODE_ENV === 'production';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
 
 const RAW_VIDEO_DIR = path.resolve(__dirname, 'raw-video');
+const STYLE_DIR = path.resolve(__dirname, 'style-reference');
 const BROLL_DIR = path.resolve(__dirname, 'broll');
 const EXPORTS_DIR = path.resolve(__dirname, 'exports');
 const WORK_DIR = path.resolve(EXPORTS_DIR, '.clip-work');
@@ -69,6 +71,7 @@ const pendingOAuthStates = new Map<string, number>();
 async function ensureStudioDirs() {
   await Promise.all([
     fs.mkdir(RAW_VIDEO_DIR, { recursive: true }),
+    fs.mkdir(STYLE_DIR, { recursive: true }),
     fs.mkdir(BROLL_DIR, { recursive: true }),
     fs.mkdir(EXPORTS_DIR, { recursive: true }),
     fs.mkdir(WORK_DIR, { recursive: true }),
@@ -383,12 +386,91 @@ app.post('/api/podcasts/scout', async (req, res) => {
 });
 
 /**
- * Runs OpenFilm parts-only section fetch (if YouTube link) + Agent 2 (Kinetic Captions)
- * + Agent 3 (Optional Gemini Veo/Image B-Roll) + FFmpeg 9:16 Delivery
- * + OpenFilm Protocol 0.1 `film.html` & `.vtt` export + Agent 4 (Gemini Vision QA).
+ * Unified OpenFilm-style Chat Orchestrator (`POST /api/chat`).
+ * Handles pasting YouTube URLs, scouting, selecting clips, tweaking style/length/layout,
+ * and uploading to YouTube from a single natural-language turn.
+ */
+app.post('/api/chat', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message) {
+      return res.status(400).json({ ok: false, error: 'Type a message or paste a YouTube URL.' });
+    }
+    const result = await runChatTurn({
+      message,
+      sourceFilename: typeof req.body?.sourceFilename === 'string' ? req.body.sourceFilename : undefined,
+      selectedCandidateId:
+        typeof req.body?.selectedCandidateId === 'string' ? req.body.selectedCandidateId : undefined,
+      activeRenderedId:
+        typeof req.body?.activeRenderedId === 'string' ? req.body.activeRenderedId : undefined,
+      activeTheme:
+        req.body?.activeTheme === 'amber-bold' ||
+        req.body?.activeTheme === 'clean-white' ||
+        req.body?.activeTheme === 'studio-box' ||
+        req.body?.activeTheme === 'editorial-contrast'
+          ? req.body.activeTheme
+          : 'editorial-contrast',
+      activeLayout:
+        req.body?.activeLayout === 'split-2up' || req.body?.activeLayout === 'blur-pad'
+          ? req.body.activeLayout
+          : 'center',
+      rawVideoDir: RAW_VIDEO_DIR,
+      brollDir: BROLL_DIR,
+      exportsDir: EXPORTS_DIR,
+      workDir: WORK_DIR,
+      youtubeTokenPath: YOUTUBE_TOKEN_PATH,
+    });
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Chat turn failed.',
+    });
+  }
+});
+
+/**
+ * Streams an uploaded reference editing-style video, inspects 3 frames with Gemini Vision,
+ * and returns a reusable StyleProfile.
+ */
+app.post('/api/styles/analyze', async (req, res) => {
+  let tempPath = '';
+  try {
+    await ensureStudioDirs();
+    const rawName = String(req.query.filename || `ref-style-${Date.now()}.mp4`);
+    const ext = path.extname(rawName).toLowerCase();
+    const safeExt = MEDIA_EXTS.has(ext) ? ext : '.mp4';
+    const base = sanitizeMediaFilename(path.basename(rawName, ext), '');
+    tempPath = path.join(WORK_DIR, `style-${Date.now()}-${base}${safeExt}`);
+
+    await pipeline(req, fsSync.createWriteStream(tempPath));
+    const stat = await fs.stat(tempPath);
+    if (stat.size === 0) {
+      return res.status(400).json({ ok: false, error: 'Empty reference video.' });
+    }
+    const profile = await analyzeReferenceStyleVideo({
+      videoPath: tempPath,
+      originalFilename: rawName,
+      styleDir: STYLE_DIR,
+    });
+    return res.json({ ok: true, profile });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Style analysis failed.',
+    });
+  } finally {
+    if (tempPath) {
+      await fs.unlink(tempPath).catch(() => undefined);
+    }
+  }
+});
+
+/**
+ * Renders a clip using the shared OpenFilm parts-only + FFmpeg + Gemini QA pipeline.
  */
 app.post('/api/clips/render', async (req, res) => {
-  let tempSliceToClean: string | null = null;
   try {
     await ensureStudioDirs();
     const {
@@ -398,7 +480,7 @@ app.post('/api/clips/render', async (req, res) => {
       endSec,
       layout = 'center',
       captionLanguage = 'auto',
-      captionTheme = 'amber-bold',
+      captionTheme = 'editorial-contrast',
       burnCaptions = true,
       includeBroll = false,
       brollPrompt = '',
@@ -408,12 +490,7 @@ app.post('/api/clips/render', async (req, res) => {
     if (typeof sourceFilename !== 'string' || !sourceFilename.trim()) {
       return res.status(400).json({ ok: false, error: 'Missing sourceFilename.' });
     }
-    const safeSource = sanitizeMediaFilename(sourceFilename);
-    const sourcePath = path.join(RAW_VIDEO_DIR, safeSource);
-    await fs.access(sourcePath);
 
-    const sSec = Math.max(0, Number(startSec) || 0);
-    const eSec = Math.max(sSec + 4, Math.min(sSec + MAX_SHORT_SEC, Number(endSec) || sSec + 38));
     const safeLayout: FramingLayout =
       layout === 'split-2up' || layout === 'blur-pad' ? layout : 'center';
     const safeLang: CaptionLanguageMode =
@@ -421,161 +498,27 @@ app.post('/api/clips/render', async (req, res) => {
     const safeTheme: CaptionTheme =
       captionTheme === 'clean-white' ||
       captionTheme === 'studio-box' ||
-      captionTheme === 'editorial-contrast'
+      captionTheme === 'amber-bold'
         ? captionTheme
-        : 'amber-bold';
+        : 'editorial-contrast';
 
-    // Resolve media input: for 2-hour YouTube links, fetch ONLY the 30-59s section via HTTP byte-ranges!
-    let workingVideoPath = sourcePath;
-    let clipInSec = sSec;
-    let clipOutSec = eSec;
-    const isYtLink = safeSource.endsWith('.ytlink.json');
-    let sidecarTranscript: TranscriptSegment[] = [];
-
-    if (isYtLink) {
-      const desc = JSON.parse(await fs.readFile(sourcePath, 'utf8')) as YouTubeLinkDescriptor;
-      if (desc.transcriptFile) {
-        try {
-          sidecarTranscript = JSON.parse(
-            await fs.readFile(path.join(RAW_VIDEO_DIR, desc.transcriptFile), 'utf8')
-          ) as TranscriptSegment[];
-        } catch {
-          sidecarTranscript = [];
-        }
-      }
-      const section = await downloadYouTubeClipSection({
-        youtubeUrl: desc.youtubeUrl,
-        youtubeId: desc.youtubeId,
-        startSec: sSec,
-        endSec: eSec,
-        workDir: WORK_DIR,
-      });
-      workingVideoPath = section.sliceVideoPath;
-      tempSliceToClean = section.sliceVideoPath;
-      clipInSec = section.relativeStartSec;
-      clipOutSec = section.relativeEndSec;
-    }
-
-    const clipId = `short-${Date.now()}`;
-    const mp4Filename = `${clipId}.mp4`;
-    const outputVideoPath = path.join(EXPORTS_DIR, mp4Filename);
-    const contactSheetName = `${clipId}-sheet.jpg`;
-    const contactSheetPath = path.join(EXPORTS_DIR, contactSheetName);
-    const assPath = path.join(EXPORTS_DIR, `${clipId}.ass`);
-    const vttName = `${clipId}.vtt`;
-    const vttPath = path.join(EXPORTS_DIR, vttName);
-    const openfilmName = `${clipId}.film.html`;
-    const openfilmPath = path.join(EXPORTS_DIR, openfilmName);
-
-    // Step 1: Agent 2 — Reuse sidecar transcript when available (0 tokens, ~15s faster!), else Gemini audio
-    let cues: CaptionCue[] = [];
-    if (Array.isArray(customCues) && customCues.length > 0) {
-      cues = customCues;
-    } else if (burnCaptions) {
-      if (sidecarTranscript.length > 0 && safeLang !== 'hi') {
-        cues = sliceTranscriptToCues(sidecarTranscript, sSec, eSec);
-      }
-      if (cues.length === 0) {
-        const capResult = await generateClipCaptionsWithGemini({
-          videoPath: workingVideoPath,
-          startSec: clipInSec,
-          endSec: clipOutSec,
-          languageMode: safeLang,
-          workDir: WORK_DIR,
-        });
-        cues = capResult.cues;
-      }
-    }
-
-    if (burnCaptions && cues.length > 0) {
-      await writeAssSubtitles(cues, assPath, safeTheme);
-      await writeOpenFilmVtt(cues, vttPath);
-    }
-
-    // Step 2: Agent 3 — Optional Gemini Veo / Gemini Image-Motion B-Roll Cutaway
-    let brollVideoPath: string | undefined;
-    let brollUrl: string | undefined;
-    let brollEngine: RenderedShortRecord['brollEngine'] = 'none';
-    if (includeBroll && String(brollPrompt || '').trim()) {
-      const broll = await generateGeminiBroll({
-        prompt: String(brollPrompt).trim(),
-        brollDir: BROLL_DIR,
-        clipId,
-      });
-      if (broll.brollMp4Path) {
-        brollVideoPath = broll.brollMp4Path;
-        brollUrl = `/broll/${encodeURIComponent(path.basename(broll.brollMp4Path))}`;
-      }
-      brollEngine = broll.engine;
-    }
-
-    // Build stark white editorial cutaway card windows matching EditorialCard dialogue timing
-    const editorialCardWindows =
-      safeTheme === 'editorial-contrast'
-        ? cues
-            .filter((_, idx) => idx > 0 && idx % 6 === 2)
-            .map((c) => ({ start: c.start, end: c.end }))
-        : undefined;
-
-    // Step 3: FFmpeg 9:16 Cut + Reframe + Editorial Cards + B-Roll + ASS Burn + -14 LUFS Loudness
-    const renderedProbe = await renderPodcastShort({
-      inputVideoPath: workingVideoPath,
-      outputVideoPath,
-      contactSheetPath,
-      startSec: clipInSec,
-      endSec: clipOutSec,
-      layout: safeLayout,
-      assPath: burnCaptions && cues.length > 0 ? assPath : undefined,
-      brollVideoPath,
-      editorialContrast: safeTheme === 'editorial-contrast',
-      editorialCardWindows,
-    });
-
-    // Emit OpenFilm Protocol 0.1 `film.html` composition linking media via W3C #t=in,out
-    await writeOpenFilmProjectHtml({
-      htmlPath: openfilmPath,
+    const record = await renderShortPipeline({
+      sourceFilename,
       title: String(title),
-      mediaSrc: isYtLink ? `./${mp4Filename}` : `/raw-video/${encodeURIComponent(safeSource)}`,
-      mediaFragmentStartSec: isYtLink ? 0 : sSec,
-      mediaFragmentEndSec: isYtLink ? renderedProbe.durationSec : eSec,
+      startSec: Number(startSec) || 0,
+      endSec: Number(endSec) || Number(startSec || 0) + 36,
       layout: safeLayout,
+      captionLanguage: safeLang,
       captionTheme: safeTheme,
-      cues,
-      brollSrc: brollUrl,
+      burnCaptions: Boolean(burnCaptions),
+      includeBroll: Boolean(includeBroll),
+      brollPrompt: String(brollPrompt || ''),
+      customCues: Array.isArray(customCues) ? (customCues as CaptionCue[]) : undefined,
+      rawVideoDir: RAW_VIDEO_DIR,
+      brollDir: BROLL_DIR,
+      exportsDir: EXPORTS_DIR,
+      workDir: WORK_DIR,
     });
-
-    // Step 4: Agent 4 — Gemini Multimodal Vision QA & YouTube Shorts SEO
-    const review = await reviewClipWithGemini({
-      probe: renderedProbe,
-      contactSheetPath,
-      candidateTitle: String(title),
-      cues,
-    });
-
-    const record: RenderedShortRecord = {
-      id: clipId,
-      sourceFilename: safeSource,
-      mp4Filename,
-      mp4Url: `/exports/${mp4Filename}`,
-      openfilmUrl: `/exports/${openfilmName}`,
-      vttUrl: cues.length > 0 ? `/exports/${vttName}` : undefined,
-      contactSheetUrl: `/exports/${contactSheetName}`,
-      brollUrl,
-      brollEngine,
-      startSec: sSec,
-      endSec: eSec,
-      layout: safeLayout,
-      captionTheme: safeTheme,
-      cues,
-      review,
-      createdAt: new Date().toISOString(),
-    };
-
-    await fs.writeFile(
-      path.join(EXPORTS_DIR, `${clipId}-record.json`),
-      JSON.stringify(record, null, 2),
-      'utf8'
-    );
 
     return res.json({ ok: true, record });
   } catch (err) {
@@ -583,10 +526,6 @@ app.post('/api/clips/render', async (req, res) => {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to render podcast Short.',
     });
-  } finally {
-    if (tempSliceToClean) {
-      await fs.unlink(tempSliceToClean).catch(() => undefined);
-    }
   }
 });
 
