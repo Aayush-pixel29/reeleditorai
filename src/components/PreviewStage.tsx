@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Code2, Download, Loader2, Trash2, Upload } from 'lucide-react';
+import { Check, Code2, Download, Loader2, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import type {
   ClipCandidate,
   FramingLayout,
@@ -29,7 +29,8 @@ interface PreviewStageProps {
   oauthConnected: boolean;
   channelTitle?: string;
   isStaticHost: boolean;
-  onUploadActive: (privacy: 'private' | 'unlisted' | 'public') => Promise<void>;
+  onUploadActive: () => Promise<void>;
+  onApprovePublish: (videoId: string, clipId: string) => Promise<void>;
 }
 
 export function PreviewStage({
@@ -46,9 +47,11 @@ export function PreviewStage({
   channelTitle,
   isStaticHost,
   onUploadActive,
+  onApprovePublish,
 }: PreviewStageProps) {
-  const [privacy, setPrivacy] = useState<'private' | 'unlisted' | 'public'>('private');
   const [uploading, setUploading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
 
   const previewStart = previewCandidate?.startSec ?? 0;
   const previewEnd = previewCandidate?.endSec ?? Math.min(38, selectedPodcast?.durationSec || 38);
@@ -56,9 +59,20 @@ export function PreviewStage({
   const handleUpload = async () => {
     setUploading(true);
     try {
-      await onUploadActive(privacy);
+      await onUploadActive();
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleApprovePublish = async () => {
+    if (!activeRendered?.uploadedVideoId) return;
+    setPublishing(true);
+    try {
+      await onApprovePublish(activeRendered.uploadedVideoId, activeRendered.id);
+      setConfirmPublish(false);
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -168,29 +182,62 @@ export function PreviewStage({
               <Download className="w-3.5 h-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
               MP4
             </a>
-            <select
-              value={privacy}
-              onChange={(e) => setPrivacy(e.target.value as 'private' | 'unlisted' | 'public')}
-              aria-label="YouTube privacy"
-              className="h-9 px-2.5 rounded-lg bg-[#19191b] border border-white/[0.1] text-xs text-[#ededed]"
-            >
-              <option value="private">Private</option>
-              <option value="unlisted">Unlisted</option>
-              <option value="public">Public</option>
-            </select>
-            <button
-              type="button"
-              disabled={!oauthConnected || uploading || isStaticHost}
-              onClick={() => void handleUpload()}
-              className="h-9 px-3.5 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {uploading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
-              ) : (
-                <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
-              )}
-              {oauthConnected ? `Upload to ${channelTitle || 'YouTube'}` : 'Connect YouTube'}
-            </button>
+
+            {!activeRendered.uploadedVideoId ? (
+              <button
+                type="button"
+                disabled={!oauthConnected || uploading || isStaticHost}
+                onClick={() => void handleUpload()}
+                className="h-9 px-3.5 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {uploading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+                )}
+                {oauthConnected ? `Upload private to ${channelTitle || 'YouTube'}` : 'Connect YouTube'}
+              </button>
+            ) : activeRendered.uploadedPrivacy === 'public' ? (
+              <a
+                href={activeRendered.uploadedUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="h-9 px-3.5 rounded-lg bg-[#4cc38a]/15 border border-[#4cc38a]/40 text-xs font-medium text-[#4cc38a] inline-flex items-center gap-1.5"
+              >
+                <Check className="w-3.5 h-3.5" strokeWidth={1.8} />
+                Published public
+              </a>
+            ) : !confirmPublish ? (
+              <button
+                type="button"
+                disabled={!oauthConnected || isStaticHost}
+                onClick={() => setConfirmPublish(true)}
+                className="h-9 px-3.5 rounded-lg bg-amber-500 text-[#141415] hover:bg-amber-400 disabled:opacity-40 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.8} />
+                Approve &amp; Publish
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 p-1 rounded-lg bg-[#19191b] border border-amber-500/50">
+                <span className="px-2 text-[11px] text-[#ededed]">Make public now?</span>
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={() => void handleApprovePublish()}
+                  className="h-7 px-2.5 rounded-md bg-amber-500 text-[#141415] text-[11px] font-medium cursor-pointer inline-flex items-center gap-1"
+                >
+                  {publishing && <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.8} />}
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmPublish(false)}
+                  className="h-7 px-2 rounded-md text-[11px] text-[#a1a1a6] hover:text-[#ededed] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

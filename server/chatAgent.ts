@@ -58,7 +58,7 @@ function getGeminiClient(): GoogleGenAI | null {
   return new GoogleGenAI({ apiKey: key });
 }
 
-interface ParsedChatIntent {
+export interface ParsedChatIntent {
   action: 'import_and_scout' | 'render_clip' | 'upload_youtube' | 'explain';
   clipIndex?: number; // 1-based
   durationSec?: number;
@@ -66,12 +66,18 @@ interface ParsedChatIntent {
   captionTheme?: CaptionTheme;
   captionLanguage?: CaptionLanguageMode;
   includeBroll?: boolean;
-  privacyStatus?: 'private' | 'unlisted' | 'public';
+  privacyStatus?: 'private';
   autoRenderTop?: boolean;
   focusPrompt?: string;
 }
 
-async function parseIntentWithGemini(options: {
+/**
+ * Parses a natural-language chat message into a studio intent.
+ * SECURITY INVARIANT: uploads are ALWAYS hardcoded to `privacyStatus: 'private'`.
+ * Making a video public is only possible via the explicit Approve & Publish gate
+ * (`PATCH /api/youtube/videos/:videoId/privacy`).
+ */
+export async function parseIntentWithGemini(options: {
   message: string;
   hasPodcast: boolean;
   candidateCount: number;
@@ -80,7 +86,6 @@ async function parseIntentWithGemini(options: {
 }): Promise<ParsedChatIntent> {
   const msg = options.message.toLowerCase();
 
-  // Fast deterministic intent hints for super common one-liners
   const clipNumMatch = msg.match(/\b(?:clip|option|pick|number|#)\s*([1-5])\b/);
   const durMatch = msg.match(/\b([1-5]\d)\s*(?:s|sec|secs|second|seconds)\b/);
   const explicitLayout: FramingLayout | undefined =
@@ -104,13 +109,6 @@ async function parseIntentWithGemini(options: {
   const explicitLang: CaptionLanguageMode | undefined =
     /hindi|devanagari/.test(msg) ? 'hi' : /\benglish\b/.test(msg) ? 'en' : undefined;
   const wantsUpload = /\b(?:upload|publish|post to youtube)\b/.test(msg);
-  const privacy: 'private' | 'unlisted' | 'public' | undefined = /public/.test(msg)
-    ? 'public'
-    : /unlisted/.test(msg)
-      ? 'unlisted'
-      : /private/.test(msg)
-        ? 'private'
-        : undefined;
   const wantsRender =
     /\b(?:render|cut|clip|make|create|export|generate|switch|change|re-?render|tweak)\b/.test(msg);
   const wantsBroll = /\bb[- ]?roll\b/.test(msg);
@@ -131,7 +129,7 @@ async function parseIntentWithGemini(options: {
   if (wantsUpload && options.hasRenderedClip) {
     return {
       action: 'upload_youtube',
-      privacyStatus: privacy || 'private',
+      privacyStatus: 'private',
     };
   }
 
@@ -163,7 +161,7 @@ async function parseIntentWithGemini(options: {
           text: `User message: "${options.message}"
 Context: hasPodcast=${options.hasPodcast}, candidateCount=${options.candidateCount}, hasRenderedClip=${options.hasRenderedClip}.
 Classify the user's intent for a podcast-to-Shorts studio. Return ONLY JSON:
-{"action":"import_and_scout|render_clip|upload_youtube|explain","clipIndex":1,"durationSec":null,"layout":null,"captionTheme":null,"captionLanguage":null,"privacyStatus":"private","autoRenderTop":false}`,
+{"action":"import_and_scout|render_clip|upload_youtube|explain","clipIndex":1,"durationSec":null,"layout":null,"captionTheme":null,"captionLanguage":null,"autoRenderTop":false}`,
         },
       ],
       config: { responseMimeType: 'application/json', temperature: 0.1 },
@@ -181,7 +179,7 @@ Classify the user's intent for a podcast-to-Shorts studio. Return ONLY JSON:
       layout: explicitLayout || parsed.layout || undefined,
       captionTheme: explicitTheme || parsed.captionTheme || undefined,
       captionLanguage: explicitLang || parsed.captionLanguage || undefined,
-      privacyStatus: privacy || parsed.privacyStatus || 'private',
+      privacyStatus: 'private',
       autoRenderTop: Boolean(parsed.autoRenderTop),
     };
   } catch {
@@ -394,13 +392,6 @@ export async function renderShortPipeline(options: {
       brollEngine = broll.engine;
     }
 
-    const editorialCardWindows =
-      options.captionTheme === 'editorial-contrast'
-        ? cues
-            .filter((_, idx) => idx > 0 && idx % 6 === 2)
-            .map((c) => ({ start: c.start, end: c.end }))
-        : undefined;
-
     const renderedProbe = await renderPodcastShort({
       inputVideoPath: workingVideoPath,
       outputVideoPath,
@@ -411,7 +402,6 @@ export async function renderShortPipeline(options: {
       assPath: options.burnCaptions && cues.length > 0 ? assPath : undefined,
       brollVideoPath,
       editorialContrast: options.captionTheme === 'editorial-contrast',
-      editorialCardWindows,
     });
 
     await writeOpenFilmProjectHtml({
@@ -612,30 +602,37 @@ export async function runChatTurn(options: {
     };
   }
 
-  // Flow 2: Upload active rendered Short to YouTube
+  // Flow 2: Upload active rendered Short to YouTube (ALWAYS private — publish only via Approve & Publish button)
   if (intent.action === 'upload_youtube' && options.activeRenderedId) {
     const cleanId = options.activeRenderedId.replace(/[^a-zA-Z0-9_-]/g, '');
-    const record = JSON.parse(
-      await fs.readFile(path.join(options.exportsDir, `${cleanId}-record.json`), 'utf8')
-    ) as RenderedShortRecord;
+    const recordPath = path.join(options.exportsDir, `${cleanId}-record.json`);
+    const record = JSON.parse(await fs.readFile(recordPath, 'utf8')) as RenderedShortRecord;
     const uploaded = await uploadVideoToYouTube({
       tokenPath: options.youtubeTokenPath,
       videoFilePath: path.join(options.exportsDir, record.mp4Filename),
       title: record.review.youtubeTitle,
       description: record.review.youtubeDescription,
       tags: record.review.youtubeTags,
-      privacyStatus: intent.privacyStatus || 'private',
+      privacyStatus: 'private',
       selfDeclaredMadeForKids: false,
       containsSyntheticMedia: record.brollEngine !== 'none',
     });
+    const updatedRecord: RenderedShortRecord = {
+      ...record,
+      uploadedVideoId: uploaded.videoId,
+      uploadedUrl: uploaded.url,
+      uploadedPrivacy: 'private',
+    };
+    await fs.writeFile(recordPath, JSON.stringify(updatedRecord, null, 2), 'utf8');
     steps.push({
-      label: 'Uploaded to YouTube',
+      label: 'Uploaded to YouTube (private)',
       status: 'done',
-      detail: `${uploaded.privacyStatus} · ${uploaded.videoId}`,
+      detail: `private · ${uploaded.videoId}`,
     });
     return {
-      reply: `Uploaded "${uploaded.title}" to YouTube as ${uploaded.privacyStatus}: ${uploaded.url}`,
+      reply: `Uploaded "${uploaded.title}" to YouTube as PRIVATE for safety: ${uploaded.url}\nUse the "Approve & Publish" button in the preview bar to make it public.`,
       steps,
+      renderedClip: updatedRecord,
       uploaded,
     };
   }

@@ -578,15 +578,32 @@ Return ONLY valid JSON:
     temperature: 0.3,
   });
 
+  const requireNum = (val: unknown, name: string, min: number, max: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw new Error(`Gemini QA omitted valid numeric "${name}" score (received: ${String(val)}).`);
+    }
+    return n;
+  };
+
+  const overallScore = requireNum(data.overallScore, 'overallScore', 0, 100);
+  const hookScore = requireNum(data.hookScore, 'hookScore', 0, 10);
+  const framingScore = requireNum(data.framingScore, 'framingScore', 0, 10);
+  const captionScore = requireNum(data.captionScore, 'captionScore', 0, 10);
+
+  if (!data.verdict || !String(data.verdict).trim()) {
+    throw new Error('Gemini QA omitted a verdict string.');
+  }
+
   return {
     passed: hardPass,
-    overallScore: Math.min(100, Math.max(40, Number(data.overallScore) || 88)),
-    hookScore: Math.min(10, Math.max(1, Number(data.hookScore) || 9)),
-    framingScore: Math.min(10, Math.max(1, Number(data.framingScore) || 9)),
-    captionScore: Math.min(10, Math.max(1, Number(data.captionScore) || 9)),
+    overallScore,
+    hookScore,
+    framingScore,
+    captionScore,
     verdict: hardPass
-      ? String(data.verdict || 'Verified 1080x1920 H.264/AAC Short ready for YouTube.')
-      : 'Failed technical delivery check (verify 1080x1920 resolution and audio stream).',
+      ? String(data.verdict).trim()
+      : `Failed technical delivery check (${options.probe.width}x${options.probe.height}, ${options.probe.durationSec.toFixed(1)}s, audio=${options.probe.hasAudio}).`,
     youtubeTitle: String(data.youtubeTitle || options.candidateTitle).slice(0, 100),
     youtubeDescription: String(data.youtubeDescription || transcriptSample),
     youtubeTags: Array.isArray(data.youtubeTags)

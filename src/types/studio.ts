@@ -24,11 +24,18 @@ export interface PodcastSourceFile {
   updatedAt: string;
 }
 
+export interface WordTiming {
+  word: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface TranscriptSegment {
   startSec: number;
   endSec: number;
   speaker: string;
   text: string;
+  words?: WordTiming[];
 }
 
 export interface ClipCandidate {
@@ -99,6 +106,9 @@ export interface RenderedShortRecord {
   captionTheme: CaptionTheme;
   cues: CaptionCue[];
   review: ClipQaReview;
+  uploadedVideoId?: string;
+  uploadedUrl?: string;
+  uploadedPrivacy?: 'private' | 'unlisted' | 'public';
   createdAt: string;
 }
 

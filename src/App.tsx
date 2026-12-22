@@ -312,9 +312,75 @@ export default function App() {
     if (activeRenderedId === id) setActiveRenderedId('');
   };
 
-  const handleUploadActive = async (privacy: 'private' | 'unlisted' | 'public') => {
+  const handleUploadActive = async () => {
     if (!activeRendered) return;
-    await handleSendChat(`Upload this Short to YouTube as ${privacy}`);
+    setErrorBanner('');
+    try {
+      const res = await fetch('/api/youtube/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: activeRendered.mp4Filename,
+          clipId: activeRendered.id,
+          title: activeRendered.review.youtubeTitle,
+          description: activeRendered.review.youtubeDescription,
+          tags: activeRendered.review.youtubeTags,
+          containsSyntheticMedia: activeRendered.brollEngine !== 'none',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'Private upload failed.');
+        return;
+      }
+      setRenderedClips((prev) =>
+        prev.map((c) =>
+          c.id === activeRendered.id
+            ? {
+                ...c,
+                uploadedVideoId: data.uploaded.videoId,
+                uploadedUrl: data.uploaded.url,
+                uploadedPrivacy: 'private',
+              }
+            : c
+        )
+      );
+      pushMessage({
+        id: uid('a-up'),
+        role: 'assistant',
+        text: `Uploaded "${data.uploaded.title}" as PRIVATE: ${data.uploaded.url}\nClick "Approve & Publish" to make it public.`,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {
+      setErrorBanner('Network error uploading private video.');
+    }
+  };
+
+  const handleApprovePublish = async (videoId: string, clipId: string) => {
+    setErrorBanner('');
+    try {
+      const res = await fetch(`/api/youtube/videos/${encodeURIComponent(videoId)}/privacy`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ privacyStatus: 'public' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'Failed to publish video publicly.');
+        return;
+      }
+      setRenderedClips((prev) =>
+        prev.map((c) => (c.id === clipId ? { ...c, uploadedPrivacy: 'public' } : c))
+      );
+      pushMessage({
+        id: uid('a-pub'),
+        role: 'assistant',
+        text: `Approved and published publicly: https://youtube.com/shorts/${videoId}`,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {
+      setErrorBanner('Network error calling privacy PATCH endpoint.');
+    }
   };
 
   return (
@@ -432,6 +498,7 @@ export default function App() {
           channelTitle={oauth.channel?.title}
           isStaticHost={isStaticHost}
           onUploadActive={handleUploadActive}
+          onApprovePublish={handleApprovePublish}
         />
       </main>
 

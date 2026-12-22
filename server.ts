@@ -696,10 +696,10 @@ app.post('/api/youtube/upload', async (req, res) => {
   try {
     const {
       filename,
+      clipId,
       title = 'Podcast Highlight #Shorts',
       description = '',
       tags = ['Shorts', 'Podcast'],
-      privacyStatus = 'private',
       selfDeclaredMadeForKids = false,
       containsSyntheticMedia = false,
     } = req.body ?? {};
@@ -711,19 +711,33 @@ app.post('/api/youtube/upload', async (req, res) => {
     const videoFilePath = path.join(EXPORTS_DIR, safeName);
     await fs.access(videoFilePath);
 
-    const safePrivacy =
-      privacyStatus === 'public' || privacyStatus === 'unlisted' ? privacyStatus : 'private';
-
+    // SECURITY INVARIANT: All uploads are forced PRIVATE.
+    // Publishing publicly is ONLY permitted via the Approve & Publish button calling
+    // PATCH /api/youtube/videos/:videoId/privacy.
     const uploaded = await uploadVideoToYouTube({
       tokenPath: YOUTUBE_TOKEN_PATH,
       videoFilePath,
       title: String(title),
       description: String(description),
       tags: Array.isArray(tags) ? tags.map(String) : [],
-      privacyStatus: safePrivacy,
+      privacyStatus: 'private',
       selfDeclaredMadeForKids: Boolean(selfDeclaredMadeForKids),
       containsSyntheticMedia: Boolean(containsSyntheticMedia),
     });
+
+    if (typeof clipId === 'string' && clipId.trim()) {
+      const cleanId = clipId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const recordPath = path.join(EXPORTS_DIR, `${cleanId}-record.json`);
+      try {
+        const rec = JSON.parse(await fs.readFile(recordPath, 'utf8')) as RenderedShortRecord;
+        rec.uploadedVideoId = uploaded.videoId;
+        rec.uploadedUrl = uploaded.url;
+        rec.uploadedPrivacy = 'private';
+        await fs.writeFile(recordPath, JSON.stringify(rec, null, 2), 'utf8');
+      } catch {
+        // optional record update
+      }
+    }
 
     return res.json({ ok: true, uploaded });
   } catch (err) {

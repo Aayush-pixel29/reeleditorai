@@ -7,6 +7,7 @@ import type {
   CaptionTheme,
   FramingLayout,
   TranscriptSegment,
+  WordTiming,
 } from '../src/types/studio.js';
 
 const execFileAsync = promisify(execFile);
@@ -93,79 +94,125 @@ export async function probeMedia(filePath: string): Promise<MediaProbeInfo> {
 }
 
 /**
- * Parses YouTube json3 timed captions into deduplicated, clean TranscriptSegments
- * (strips speaker chevrons ">>", sound markers like "[music]", and overlapping repeats).
+ * Parses YouTube json3 timed captions into deduplicated TranscriptSegments while
+ * PRESERVING exact per-word timing (`tStartMs + tOffsetMs`). Handles overlapping
+ * rolling captions without duplicate words.
  */
 export function parseYouTubeJson3Transcript(rawJson: string): TranscriptSegment[] {
   const parsed = JSON.parse(rawJson) as {
     events?: {
       tStartMs?: number;
       dDurationMs?: number;
-      segs?: { utf8?: string }[];
+      segs?: { utf8?: string; tOffsetMs?: number }[];
     }[];
   };
   const events = Array.isArray(parsed.events) ? parsed.events : [];
-  const seenKeys = new Set<string>();
-  const segments: TranscriptSegment[] = [];
 
-  let bucketText = '';
-  let bucketStart = -1;
-  let bucketEnd = 0;
-  let lastCleanText = '';
-
-  for (const ev of events) {
-    if (!Array.isArray(ev.segs) || typeof ev.tStartMs !== 'number') continue;
-    const rawLine = ev.segs
-      .map((s) => s.utf8 || '')
-      .join('')
-      .replace(/>>+/g, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
-      .replace(/\([^)]*(?:music|applause|laughter|sfx|cheering)[^)]*\)/gi, ' ')
+  const cleanWord = (raw: string) =>
+    raw
+      .replace(/>>+/g, '')
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\([^)]*(?:music|applause|laughter|sfx|cheering)[^)]*\)/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!rawLine) continue;
 
-    // Dedupe identical start timestamps and immediate repeat fragments
-    const startSec = ev.tStartMs / 1000;
-    const dedupeKey = `${Math.floor(ev.tStartMs / 250)}:${rawLine.toLowerCase()}`;
-    if (seenKeys.has(dedupeKey) || rawLine.toLowerCase() === lastCleanText.toLowerCase()) {
-      continue;
-    }
-    seenKeys.add(dedupeKey);
-    lastCleanText = rawLine;
+  // Extract flat stream of real word timings
+  const rawWords: WordTiming[] = [];
+  for (const ev of events) {
+    if (!Array.isArray(ev.segs) || typeof ev.tStartMs !== 'number') continue;
+    const evStartMs = ev.tStartMs;
+    const evDurMs = Math.max(200, ev.dDurationMs || 1500);
 
-    const endSec = (ev.tStartMs + (ev.dDurationMs || 2500)) / 1000;
+    for (let i = 0; i < ev.segs.length; i += 1) {
+      const seg = ev.segs[i];
+      const text = seg.utf8 || '';
+      if (!text.trim() || text === '\n') continue;
 
-    if (bucketStart < 0) {
-      bucketStart = startSec;
-    }
-    // Avoid duplicating tail overlap from rolling auto-captions
-    if (bucketText && bucketText.toLowerCase().endsWith(rawLine.toLowerCase())) {
-      bucketEnd = Math.max(bucketEnd, endSec);
-      continue;
-    }
+      const offsetMs = typeof seg.tOffsetMs === 'number' ? seg.tOffsetMs : 0;
+      const tokenStartSec = (evStartMs + offsetMs) / 1000;
+      const nextSeg = ev.segs[i + 1];
+      const nextOffsetMs =
+        nextSeg && typeof nextSeg.tOffsetMs === 'number' ? nextSeg.tOffsetMs : evDurMs;
+      const tokenEndSec = Math.max(tokenStartSec + 0.08, (evStartMs + nextOffsetMs) / 1000);
 
-    bucketText = bucketText ? `${bucketText} ${rawLine}` : rawLine;
-    bucketEnd = Math.max(endSec, startSec + 0.5);
+      const pieces = cleanWord(text).split(/\s+/).filter(Boolean);
+      if (pieces.length === 0) continue;
 
-    if (bucketEnd - bucketStart >= 6.5 || /[.?!।]$/.test(rawLine)) {
-      segments.push({
-        startSec: Number(bucketStart.toFixed(1)),
-        endSec: Number(bucketEnd.toFixed(1)),
-        speaker: 'Podcast',
-        text: bucketText.trim(),
+      const pieceSpan = (tokenEndSec - tokenStartSec) / pieces.length;
+      pieces.forEach((word, pIdx) => {
+        const wStart = Number((tokenStartSec + pIdx * pieceSpan).toFixed(3));
+        const wEnd = Number(Math.max(wStart + 0.05, tokenStartSec + (pIdx + 1) * pieceSpan).toFixed(3));
+        rawWords.push({ word, startSec: wStart, endSec: wEnd });
       });
-      bucketText = '';
-      bucketStart = -1;
     }
   }
 
-  if (bucketText.trim() && bucketStart >= 0) {
+  // Sort chronologically and dedupe rolling caption overlaps
+  rawWords.sort((a, b) => a.startSec - b.startSec);
+  const words: WordTiming[] = [];
+  for (const w of rawWords) {
+    const prev = words[words.length - 1];
+    if (
+      prev &&
+      prev.word.toLowerCase() === w.word.toLowerCase() &&
+      Math.abs(w.startSec - prev.startSec) < 0.35
+    ) {
+      continue;
+    }
+    words.push(w);
+  }
+
+  // Also strip short overlapping n-gram echoes across rolling event boundaries (e.g. "a b c" + "b c d")
+  const dedupedWords: WordTiming[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    const recent = dedupedWords.slice(-3);
+    const dupIdx = recent.findIndex(
+      (r) =>
+        r.word.toLowerCase() === w.word.toLowerCase() &&
+        w.startSec - r.startSec < 0.8 &&
+        w.startSec >= r.startSec
+    );
+    if (dupIdx !== -1 && i > 0) {
+      // Only skip if identical timestamp window echo
+      if (Math.abs(w.startSec - recent[dupIdx].startSec) < 0.3) continue;
+    }
+    dedupedWords.push(w);
+  }
+
+  // Clamp endSec so each word ends before or at the next word's start
+  for (let i = 0; i < dedupedWords.length - 1; i += 1) {
+    if (dedupedWords[i].endSec > dedupedWords[i + 1].startSec) {
+      dedupedWords[i].endSec = Number(
+        Math.max(dedupedWords[i].startSec + 0.04, dedupedWords[i + 1].startSec).toFixed(3)
+      );
+    }
+  }
+
+  // Group word timings into readable ~6–8s sentence segments WITH real word timings intact
+  const segments: TranscriptSegment[] = [];
+  let bucket: WordTiming[] = [];
+  for (const w of dedupedWords) {
+    bucket.push(w);
+    const span = w.endSec - bucket[0].startSec;
+    if (span >= 6.5 || /[.?!।]$/.test(w.word)) {
+      segments.push({
+        startSec: Number(bucket[0].startSec.toFixed(2)),
+        endSec: Number(w.endSec.toFixed(2)),
+        speaker: 'Podcast',
+        text: bucket.map((x) => x.word).join(' '),
+        words: bucket,
+      });
+      bucket = [];
+    }
+  }
+  if (bucket.length > 0) {
     segments.push({
-      startSec: Number(bucketStart.toFixed(1)),
-      endSec: Number(bucketEnd.toFixed(1)),
+      startSec: Number(bucket[0].startSec.toFixed(2)),
+      endSec: Number(bucket[bucket.length - 1].endSec.toFixed(2)),
       speaker: 'Podcast',
-      text: bucketText.trim(),
+      text: bucket.map((x) => x.word).join(' '),
+      words: bucket,
     });
   }
 
@@ -173,8 +220,40 @@ export function parseYouTubeJson3Transcript(rawJson: string): TranscriptSegment[
 }
 
 /**
+ * Transcribes local media or uncaptioned YouTube slices using `faster-whisper`
+ * with `word_timestamps=True`. Fails explicitly if unavailable — never fabricates timings.
+ */
+export async function transcribeWithFasterWhisper(
+  mediaPath: string,
+  modelSize = 'base'
+): Promise<TranscriptSegment[]> {
+  const pyScript = [
+    'import json, sys',
+    'from faster_whisper import WhisperModel',
+    'model = WhisperModel(sys.argv[2], device="cpu", compute_type="int8")',
+    'segs, _ = model.transcribe(sys.argv[1], word_timestamps=True)',
+    'out = []',
+    'for s in segs:',
+    '  words = [{"word": w.word.strip(), "startSec": round(float(w.start), 3), "endSec": round(float(w.end), 3)} for w in (s.words or []) if w.word.strip()]',
+    '  out.append({"startSec": round(float(s.start), 2), "endSec": round(float(s.end), 2), "speaker": "Podcast", "text": s.text.strip(), "words": words})',
+    'print(json.dumps(out, ensure_ascii=False))',
+  ].join('\n');
+
+  const { stdout } = await execFileAsync(
+    'python',
+    ['-c', pyScript, mediaPath, modelSize],
+    { timeout: 300000, maxBuffer: 20 * 1024 * 1024 }
+  );
+  const parsed = JSON.parse(stdout.trim() || '[]') as TranscriptSegment[];
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('faster-whisper returned no word-timed transcript segments.');
+  }
+  return parsed;
+}
+
+/**
  * Slices an existing sidecar transcript into short 2–5 word kinetic CaptionCues
- * for [startSec, endSec] with zero extra API calls.
+ * using REAL per-word timestamps when present (no even spacing fabrication!).
  */
 export function sliceTranscriptToCues(
   segments: TranscriptSegment[],
@@ -182,38 +261,39 @@ export function sliceTranscriptToCues(
   endSec: number
 ): CaptionCue[] {
   const clipDur = Math.max(1, endSec - startSec);
-  const cues: CaptionCue[] = [];
+  const allWords: WordTiming[] = [];
 
   for (const seg of segments) {
     if (seg.endSec <= startSec || seg.startSec >= endSec) continue;
-    const relStart = Math.max(0, seg.startSec - startSec);
-    const relEnd = Math.min(clipDur, seg.endSec - startSec);
-    const span = relEnd - relStart;
-    if (span < 0.25) continue;
-
-    const words = seg.text.trim().split(/\s+/).filter(Boolean);
-    if (words.length === 0) continue;
-
-    const chunkSize = words.length <= 5 ? words.length : 4;
-    const chunks: string[] = [];
-    for (let i = 0; i < words.length; i += chunkSize) {
-      chunks.push(words.slice(i, i + chunkSize).join(' '));
-    }
-    const perChunk = span / chunks.length;
-    chunks.forEach((text, idx) => {
-      const cStart = relStart + idx * perChunk;
-      const cEnd = Math.min(clipDur, cStart + perChunk);
-      if (cEnd - cStart >= 0.2) {
-        cues.push({
-          start: Number(cStart.toFixed(2)),
-          end: Number(cEnd.toFixed(2)),
-          text,
+    if (Array.isArray(seg.words) && seg.words.length > 0) {
+      for (const w of seg.words) {
+        if (w.endSec <= startSec || w.startSec >= endSec) continue;
+        allWords.push({
+          word: w.word,
+          startSec: Math.max(0, w.startSec - startSec),
+          endSec: Math.min(clipDur, w.endSec - startSec),
         });
       }
-    });
+    }
   }
 
-  return cues;
+  if (allWords.length > 0) {
+    const cues: CaptionCue[] = [];
+    for (let i = 0; i < allWords.length; i += 4) {
+      const chunk = allWords.slice(i, i + 4);
+      const start = Number(chunk[0].startSec.toFixed(2));
+      const end = Number(Math.max(start + 0.15, chunk[chunk.length - 1].endSec).toFixed(2));
+      cues.push({
+        start,
+        end,
+        text: chunk.map((c) => c.word).join(' '),
+      });
+    }
+    return cues;
+  }
+
+  // No real per-word timings present -> fail caller fallback cleanly (do not fabricate spacing)
+  return [];
 }
 
 /**
@@ -525,9 +605,6 @@ export async function writeAssSubtitles(
         ? 'Style: Default,Arial,66,&H00FFFFFF,&H00FFFFFF,&H20141415,&HC8141415,-1,0,0,0,100,100,0,0,3,18,0,2,80,80,350,1'
         : 'Style: Default,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,350,1';
 
-  const editorialCardStyle =
-    'Style: EditorialCard,Arial,88,&H00111113,&H00111113,&H00F6F6F6,&H00F6F6F6,-1,0,0,0,100,100,1.2,0,1,0,0,5,90,90,0,1';
-
   const header = [
     '[Script Info]',
     'ScriptType: v4.00+',
@@ -539,28 +616,15 @@ export async function writeAssSubtitles(
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     styleLine,
-    ...(isEditorial ? [editorialCardStyle] : []),
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
 
-  const events: string[] = [];
-  const validCues = cues.filter((c) => c.text && c.end > c.start);
-  validCues.forEach((c, idx) => {
-    const clean = escapeAssText(c.text);
-    // In editorial-contrast mode, punch in a stark white keyword card every ~5 cues for visual contrast
-    if (isEditorial && idx > 0 && idx % 6 === 2) {
-      const hero = escapeAssText(c.text.toUpperCase());
-      events.push(
-        `Dialogue: 2,${formatAssTime(c.start)},${formatAssTime(c.end)},EditorialCard,,0,0,0,,{\\fad(45,35)}${hero}`
-      );
-    } else {
-      events.push(
-        `Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(c.end)},Default,,0,0,0,,{\\fad(60,40)}${clean}`
-      );
-    }
-  });
+  // Removed random idx % 6 === 2 white card hack; real editorial cards live in Remotion (Phase 2/3)
+  const events: string[] = cues
+    .filter((c) => c.text && c.end > c.start)
+    .map((c) => `Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(c.end)},Default,,0,0,0,,{\\fad(60,40)}${escapeAssText(c.text)}`);
 
   await fs.writeFile(assPath, [...header, ...events, ''].join('\n'), 'utf8');
 }
@@ -658,19 +722,9 @@ export async function renderPodcastShort(options: {
   let currentLabel = 'vbase';
 
   if (options.editorialContrast) {
-    // Moody dark-studio look + stark off-white editorial cutaway card windows
+    // Moody dark-studio look only — no random drawbox blanking over speech
     filterParts.push(`[${currentLabel}]eq=contrast=1.14:brightness=-0.04:saturation=0.92[vgraded]`);
     currentLabel = 'vgraded';
-    const windows = options.editorialCardWindows || [];
-    if (windows.length > 0) {
-      const enableExpr = windows
-        .map((w) => `between(t,${w.start.toFixed(2)},${w.end.toFixed(2)})`)
-        .join('+');
-      filterParts.push(
-        `[${currentLabel}]drawbox=x=0:y=0:w=iw:h=ih:color=#f6f6f6@1:t=fill:enable='${enableExpr}'[vedit]`
-      );
-      currentLabel = 'vedit';
-    }
   }
 
   const args: string[] = [
