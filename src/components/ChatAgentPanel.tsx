@@ -80,8 +80,10 @@ export function ChatAgentPanel({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, busy]);
+    scrollEndRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [messages.length]);
+
+  const visibleMessages = messages.length > 40 ? messages.slice(-40) : messages;
 
   const submit = () => {
     const clean = draft.trim();
@@ -119,7 +121,7 @@ export function ChatAgentPanel({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          visibleMessages.map((msg) => {
             const isUser = msg.role === 'user';
             const stepsOpen = expandedSteps[msg.id] ?? true;
 
