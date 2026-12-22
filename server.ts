@@ -672,8 +672,8 @@ app.post('/api/motion/prepare', async (req, res) => {
         handle: '@cutcraft',
       };
 
-    // Step 4: Gemini Director generates a real clip-duration Timeline pointing to local clip URL
-    const timeline = await generateTimelineWithDirector({
+    // Step 4: Director builds Timeline (uses local tools automatically if Gemini spikes 503)
+    const dirResult = await generateTimelineWithDirector({
       sourceUrl: `http://${HOST}:${PORT}${localClipUrl}`,
       clipTitle: String(title),
       sourceStartSec: sSec,
@@ -689,7 +689,9 @@ app.post('/api/motion/prepare', async (req, res) => {
 
     return res.json({
       ok: true,
-      timeline,
+      timeline: dirResult.timeline,
+      engine: dirResult.engine,
+      note: dirResult.note,
       localClipUrl,
       visualAnalysis,
       wordCount: words.length,
@@ -746,7 +748,7 @@ app.post('/api/timeline/generate', async (req, res) => {
         handle: '@cutcraft',
       };
 
-    const timeline = await generateTimelineWithDirector({
+    const dirResult = await generateTimelineWithDirector({
       sourceUrl: String(sourceUrl || ''),
       durationSec: Number(durationSec) || 41.6,
       aspect: aspect === '9:16' ? '9:16' : '16:9',
@@ -754,7 +756,12 @@ app.post('/api/timeline/generate', async (req, res) => {
       style: chosenStyle,
       userNote: String(userNote || ''),
     });
-    return res.json({ ok: true, timeline });
+    return res.json({
+      ok: true,
+      timeline: dirResult.timeline,
+      engine: dirResult.engine,
+      note: dirResult.note,
+    });
   } catch (err) {
     return res.status(500).json({
       ok: false,

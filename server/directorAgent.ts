@@ -17,10 +17,10 @@ import {
 } from '../src/types/timeline.js';
 
 const TEXT_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
 ];
 
 function requireGemini(): GoogleGenAI {
@@ -76,10 +76,178 @@ export async function listStylePresets(presetsDir: string): Promise<StyleTokens[
 }
 
 /**
- * Gemini Director Agent:
- * Takes real clip duration, word timestamps, speaker turns, visual shot analysis,
- * ReferenceStyleProfile, and style preset -> outputs strictly validated `Timeline` JSON.
- * Enforces no overlaps, no gaps, valid camera keyframes, and no scene < 1.5s.
+ * Deterministic Tool-First Timeline Builder:
+ * Uses REAL local tool outputs (FFmpeg shot cuts, real word timings from yt-dlp/faster-whisper,
+ * selected Template preset, and clip duration) to build a clean, Zod-validated Timeline
+ * WITHOUT overloading or blocking on Gemini when it spikes 503.
+ */
+export function buildTimelineFromTools(options: {
+  sourceUrl: string;
+  clipTitle?: string;
+  sourceStartSec?: number;
+  sourceEndSec?: number;
+  durationSec: number;
+  aspect: AspectRatio;
+  words: TimedWord[];
+  speakerTurns?: SpeakerTurn[];
+  visualAnalysis?: VisualAnalysis;
+  style: StyleTokens;
+}): Timeline {
+  const dur = Number(Math.max(4, options.durationSec).toFixed(2));
+  const outroDur = dur >= 10 ? 2.5 : 0;
+  const bodyEnd = Number((dur - outroDur).toFixed(2));
+
+  // Derive natural scene breakpoints from real FFmpeg shots, falling back to clean 5–7s beats
+  const rawCuts: number[] = [0];
+  const realShots = options.visualAnalysis?.shots || [];
+  if (realShots.length >= 2) {
+    for (const s of realShots) {
+      if (s.end > rawCuts[rawCuts.length - 1] + 2.5 && s.end < bodyEnd - 2.0) {
+        rawCuts.push(Number(s.end.toFixed(2)));
+      }
+    }
+  }
+  if (rawCuts.length < 3) {
+    const step = bodyEnd >= 24 ? 6.0 : Math.max(3.5, bodyEnd / 4);
+    for (let t = step; t < bodyEnd - 2.0; t += step) {
+      rawCuts.push(Number(t.toFixed(2)));
+    }
+  }
+  rawCuts.push(bodyEnd);
+
+  const phraseIn = (from: number, to: number, fallback: string, maxWords = 4): string => {
+    const slice = options.words
+      .filter((w) => w.startSec >= from - 0.1 && w.startSec < to)
+      .slice(0, maxWords)
+      .map((w) => w.word)
+      .join(' ')
+      .trim();
+    return slice || fallback;
+  };
+
+  const scenes: Scene[] = [];
+  const totalSegs = rawCuts.length - 1;
+
+  for (let i = 0; i < totalSegs; i += 1) {
+    const from = rawCuts[i];
+    const to = rawCuts[i + 1];
+    const id = `s${i + 1}`;
+    const span = to - from;
+
+    if (i === 0) {
+      scenes.push({
+        id,
+        type: 'speaker',
+        from,
+        to,
+        who: 'Host',
+        captionPlacement: options.aspect === '16:9' ? 'sides' : 'lower',
+        cropX: 0.5,
+        cropY: 0.38,
+        zoom: 1.0,
+      });
+    } else if (i === 1 && totalSegs >= 4) {
+      const heroText = phraseIn(from, to, options.clipTitle || 'KEY INSIGHT', 3).toUpperCase();
+      scenes.push({
+        id,
+        type: 'collage',
+        from,
+        to,
+        topLabel: phraseIn(Math.max(0, from - 2), from, 'remember this', 3),
+        hero: heroText.slice(0, 26),
+        popItems: ['focus', 'shift', 'action'],
+      });
+    } else if (i === Math.floor(totalSegs / 2) && span >= 3.5) {
+      const mid = Number(((from + to) / 2).toFixed(2));
+      scenes.push({
+        id,
+        type: 'board',
+        from,
+        to,
+        connectOrder: true,
+        spreadFromCenter: true,
+        nodes: [
+          { id: `${id}-n1`, text: phraseIn(from, mid, 'First point', 2), x: -340, y: -30, tone: 'dark' },
+          { id: `${id}-n2`, text: phraseIn(mid, to, 'Core insight', 2), x: 180, y: 110, tone: 'accent' },
+          { id: `${id}-n3`, text: phraseIn(Math.min(to, mid + 1.2), to, 'Next move', 2), x: 700, y: -20, tone: 'dark' },
+        ],
+        camera: {
+          keyframes: [
+            { at: 0, x: -300, y: -20, scale: 0.94 },
+            { at: Number((span * 0.48).toFixed(2)), x: 180, y: 100, scale: 1.04 },
+            { at: Number(Math.max(0.5, span - 0.3).toFixed(2)), x: 680, y: -15, scale: 1.06 },
+          ],
+        },
+      });
+    } else if (i === totalSegs - 1 && totalSegs >= 5) {
+      const concept = phraseIn(from, to, 'the real edge', 4);
+      scenes.push({
+        id,
+        type: 'typography',
+        from,
+        to,
+        leadText: 'The takeaway is',
+        heroPhrase: concept.slice(0, 32),
+        motifLabels: ['clarity', 'habit', 'edge'],
+      });
+    } else if (i % 2 === 1) {
+      scenes.push({
+        id,
+        type: 'split',
+        from,
+        to,
+        leftLabel: 'Host',
+        rightLabel: 'Guest',
+        leftCropX: 0.28,
+        rightCropX: 0.72,
+        seamCaption: phraseIn(from, to, '', 5) || undefined,
+        zoom: 1.0,
+      });
+    } else {
+      scenes.push({
+        id,
+        type: 'speaker',
+        from,
+        to,
+        who: 'Guest',
+        captionPlacement: options.aspect === '16:9' ? 'sides' : 'lower',
+        cropX: 0.5,
+        cropY: 0.38,
+        zoom: 1.04,
+      });
+    }
+  }
+
+  if (outroDur > 0) {
+    scenes.push({
+      id: `s${scenes.length + 1}-outro`,
+      type: 'outro',
+      from: bodyEnd,
+      to: dur,
+      handle: options.style.handle || '@cutcraft',
+      cta: 'Daily podcast breakdowns',
+    });
+  }
+
+  return TimelineSchema.parse({
+    aspect: options.aspect,
+    fps: 30,
+    source: options.sourceUrl,
+    clipTitle: options.clipTitle,
+    sourceStartSec: options.sourceStartSec,
+    sourceEndSec: options.sourceEndSec,
+    style: options.style,
+    words: options.words,
+    speakerTurns: options.speakerTurns,
+    scenes,
+  });
+}
+
+/**
+ * Gemini Director Agent (Tool-First, AI-Light):
+ * Tries Gemini across all fallback models (including 503/429 spikes).
+ * If Gemini is temporarily UNAVAILABLE (503), gracefully returns the deterministic
+ * tool-driven Timeline built from real FFmpeg shots + word timings + Template preset.
  */
 export async function generateTimelineWithDirector(options: {
   sourceUrl: string;
@@ -94,8 +262,23 @@ export async function generateTimelineWithDirector(options: {
   referenceStyle?: ReferenceStyleProfile;
   style: StyleTokens;
   userNote?: string;
-}): Promise<Timeline> {
-  const ai = requireGemini();
+}): Promise<{ timeline: Timeline; engine: 'gemini' | 'local-tools'; note?: string }> {
+  const ai = (() => {
+    try {
+      return requireGemini();
+    } catch {
+      return null;
+    }
+  })();
+
+  if (!ai) {
+    return {
+      timeline: buildTimelineFromTools(options),
+      engine: 'local-tools',
+      note: 'Built directly with local tools (FFmpeg shots + real word timings + template).',
+    };
+  }
+
   const dur = Number(Math.max(4, options.durationSec).toFixed(2));
   const compactWords = options.words
     .slice(0, 260)
@@ -120,22 +303,21 @@ Use the ReferenceStyleProfile grammar as your visual rulebook (do NOT copy any t
 ${refGrammar}
 
 Available scene types:
-- "speaker": { id, type:"speaker", from, to, who:"Host"|"Guest", captionPlacement:"sides"|"lower"|"mic", cropX:0.5, cropY:0.4, zoom:1.0 } (DEFAULT for single-speaker statement)
-- "split": { id, type:"split", from, to, leftLabel:"Host", rightLabel:"Guest", leftCropX:0.28, rightCropX:0.72, seamCaption:"short phrase", zoom:1.0 } (for back-and-forth)
-- "collage": { id, type:"collage", from, to, topLabel:"short lead", hero:"BIG PUNCHLINE", bottomLabel:"optional", popItems:["a","b","c"] } (for ONE punchline phrase)
-- "board": { id, type:"board", from, to, connectOrder:true, spreadFromCenter:true, nodes:[{id:"n1",text:"idea 1",x:-360,y:-40,tone:"dark"},{id:"n2",text:"idea 2",x:180,y:100,tone:"accent"},{id:"n3",text:"idea 3",x:720,y:-20,tone:"dark"}], camera:{keyframes:[{at:0,x:-300,y:-20,scale:0.95},{at:2.2,x:180,y:100,scale:1.05}]} } (camera "at" MUST be between 0 and (to - from)!)
-- "image-reveal": { id, type:"image-reveal", from, to, leftWord:"word1", rightWord:"word2", accentScribble:true } (for a strong visual metaphor)
-- "typography": { id, type:"typography", from, to, leadText:"short lead", heroPhrase:"key concept", motifLabels:["a","b","c"] } (for a named concept reveal)
-- "outro": { id, type:"outro", from, to, handle:"${options.style.handle}", cta:"Daily podcast breakdowns" } (final 2-4s)
+- "speaker": { id, type:"speaker", from, to, who:"Host"|"Guest", captionPlacement:"sides"|"lower"|"mic", cropX:0.5, cropY:0.4, zoom:1.0 }
+- "split": { id, type:"split", from, to, leftLabel:"Host", rightLabel:"Guest", leftCropX:0.28, rightCropX:0.72, seamCaption:"short phrase", zoom:1.0 }
+- "collage": { id, type:"collage", from, to, topLabel:"short lead", hero:"BIG PUNCHLINE", bottomLabel:"optional", popItems:["a","b","c"] }
+- "board": { id, type:"board", from, to, connectOrder:true, spreadFromCenter:true, nodes:[{id:"n1",text:"idea 1",x:-360,y:-40,tone:"dark"},{id:"n2",text:"idea 2",x:180,y:100,tone:"accent"},{id:"n3",text:"idea 3",x:720,y:-20,tone:"dark"}], camera:{keyframes:[{at:0,x:-300,y:-20,scale:0.95},{at:2.2,x:180,y:100,scale:1.05}]} }
+- "image-reveal": { id, type:"image-reveal", from, to, leftWord:"word1", rightWord:"word2", accentScribble:true }
+- "typography": { id, type:"typography", from, to, leadText:"short lead", heroPhrase:"key concept", motifLabels:["a","b","c"] }
+- "outro": { id, type:"outro", from, to, handle:"${options.style.handle}", cta:"Daily podcast breakdowns" }
 
-Prefer 2-7s scene durations. Do NOT create a new scene every sentence.
-Return ONLY valid JSON:
+Prefer 2-7s scene durations. Return ONLY valid JSON:
 { "aspect": "${options.aspect}", "fps": 30, "scenes": [ ... ] }`;
 
   let feedback = '';
   let lastError = 'Director failed to return valid JSON.';
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (const model of Array.from(new Set(TEXT_MODELS))) {
     const prompt = [
       options.userNote ? `Creator direction: ${options.userNote}` : '',
       `Clip duration: ${dur}s. Aspect: ${options.aspect}.`,
@@ -146,52 +328,58 @@ Return ONLY valid JSON:
       .filter(Boolean)
       .join('\n\n');
 
-    for (const model of Array.from(new Set(TEXT_MODELS))) {
-      try {
-        const resp = await ai.models.generateContent({
-          model,
-          contents: [{ text: prompt }],
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            temperature: attempt === 0 ? 0.35 : 0.1,
-          },
-        });
-        const raw = JSON.parse(stripFences(resp.text || '{}')) as {
-          aspect?: AspectRatio;
-          fps?: number;
-          scenes?: Scene[];
-        };
-        const candidate: Timeline = {
-          aspect: options.aspect,
-          fps: 30,
-          source: options.sourceUrl,
-          clipTitle: options.clipTitle,
-          sourceStartSec: options.sourceStartSec,
-          sourceEndSec: options.sourceEndSec,
-          style: options.style,
-          words: options.words,
-          speakerTurns: options.speakerTurns,
-          scenes: raw.scenes || [],
-        };
-        const parsed = TimelineSchema.parse(candidate);
-        const tooShort = parsed.scenes.find((s) => s.to - s.from < 1.5 - 0.05);
-        if (tooShort) {
-          throw new Error(
-            `Scene "${tooShort.id}" is shorter than 1.5s (${(tooShort.to - tooShort.from).toFixed(2)}s).`
-          );
-        }
-        return parsed;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        if (lastError.includes('404') || lastError.includes('NOT_FOUND')) continue;
-        feedback = lastError;
-        break;
+    try {
+      const resp = await ai.models.generateContent({
+        model,
+        contents: [{ text: prompt }],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          temperature: 0.3,
+        },
+      });
+      const raw = JSON.parse(stripFences(resp.text || '{}')) as {
+        aspect?: AspectRatio;
+        fps?: number;
+        scenes?: Scene[];
+      };
+      const candidate: Timeline = {
+        aspect: options.aspect,
+        fps: 30,
+        source: options.sourceUrl,
+        clipTitle: options.clipTitle,
+        sourceStartSec: options.sourceStartSec,
+        sourceEndSec: options.sourceEndSec,
+        style: options.style,
+        words: options.words,
+        speakerTurns: options.speakerTurns,
+        scenes: raw.scenes || [],
+      };
+      const parsed = TimelineSchema.parse(candidate);
+      const tooShort = parsed.scenes.find((s) => s.to - s.from < 1.5 - 0.05);
+      if (tooShort) {
+        throw new Error(
+          `Scene "${tooShort.id}" is shorter than 1.5s (${(tooShort.to - tooShort.from).toFixed(2)}s).`
+        );
       }
+      return { timeline: parsed, engine: 'gemini' };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`[Director] ${model} failed: ${lastError.slice(0, 140)}`);
+      // On 503/429/404, ALWAYS try the next model in TEXT_MODELS instead of bailing out!
+      if (!lastError.includes('503') && !lastError.includes('UNAVAILABLE') && !lastError.includes('429')) {
+        feedback = lastError;
+      }
+      continue;
     }
   }
 
-  throw new Error(`Director agent failed validation after retry: ${lastError}`);
+  // Graceful Tool-First fallback: never block the user when Gemini spikes 503
+  return {
+    timeline: buildTimelineFromTools(options),
+    engine: 'local-tools',
+    note: `Built with local tools (FFmpeg shots + real word timings + template) because Gemini returned temporary 503/error.`,
+  };
 }
 
 /**
