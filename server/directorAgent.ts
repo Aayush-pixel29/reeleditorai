@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
+import {
+  CUT_CRAFT_TEMPLATES,
+  findTemplateByIdOrName,
+} from '../src/data/templates.js';
 import {
   TimelineSchema,
   type AspectRatio,
@@ -34,23 +37,42 @@ function stripFences(raw: string): string {
   return m ? m[1].trim() : t;
 }
 
+import { GoogleGenAI } from '@google/genai';
+
 export async function listStylePresets(presetsDir: string): Promise<StyleTokens[]> {
+  const fromDisk: StyleTokens[] = [];
   try {
     const entries = await fs.readdir(presetsDir, { withFileTypes: true });
-    const presets: StyleTokens[] = [];
     for (const e of entries) {
       if (!e.isFile() || !e.name.endsWith('.json')) continue;
       try {
         const raw = JSON.parse(await fs.readFile(path.join(presetsDir, e.name), 'utf8'));
-        presets.push(raw as StyleTokens);
+        fromDisk.push(raw as StyleTokens);
       } catch {
         // skip invalid preset file
       }
     }
-    return presets;
   } catch {
-    return [];
+    // ignore missing dir
   }
+  // Merge built-in 16 Capish/AutoClip templates with any custom presets on disk
+  const byId = new Map<string, StyleTokens>();
+  for (const t of CUT_CRAFT_TEMPLATES) {
+    byId.set(t.id, {
+      id: t.id,
+      name: t.name,
+      backgroundDark: t.backgroundDark,
+      backgroundLight: t.backgroundLight,
+      inkDark: t.inkDark,
+      inkLight: t.inkLight,
+      accent: t.accent,
+      handle: t.handle,
+    });
+  }
+  for (const d of fromDisk) {
+    byId.set(d.id, d);
+  }
+  return Array.from(byId.values());
 }
 
 /**
@@ -191,6 +213,22 @@ export function patchTimelineFromChat(
   } else if (/\b16:9|landscape|wide\b/.test(msg) && next.aspect !== '16:9') {
     next.aspect = '16:9';
     changes.push('switched aspect to 16:9');
+  }
+
+  // Named template switch (Capish + AutoClip 16-template library)
+  const matchedTpl = findTemplateByIdOrName(instruction);
+  if (matchedTpl) {
+    next.style = {
+      id: matchedTpl.id,
+      name: matchedTpl.name,
+      backgroundDark: matchedTpl.backgroundDark,
+      backgroundLight: matchedTpl.backgroundLight,
+      inkDark: matchedTpl.inkDark,
+      inkLight: matchedTpl.inkLight,
+      accent: matchedTpl.accent,
+      handle: next.style.handle || matchedTpl.handle,
+    };
+    changes.push(`applied template "${matchedTpl.name}"`);
   }
 
   // Accent color patch (#RRGGBB)

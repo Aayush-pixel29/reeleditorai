@@ -6,12 +6,15 @@ import {
   Download,
   Film,
   Loader2,
+  Palette,
   ShieldCheck,
   Trash2,
   Undo2,
   Upload,
 } from 'lucide-react';
 import { MotionPodcastComposition } from '../../remotion/MotionPodcastComposition';
+import type { EditingTemplate } from '../data/templates';
+import { TemplatePicker } from './TemplatePicker';
 import {
   getCompositionDimensions,
   getTimelineDurationSec,
@@ -86,6 +89,26 @@ export function PreviewStage({
   const [motionRendering, setMotionRendering] = useState(false);
   const [motionResult, setMotionResult] = useState<{ mp4Url: string; mp4Filename: string } | null>(null);
   const [motionError, setMotionError] = useState('');
+  const [showTemplates, setShowTemplates] = useState(false);
+
+  const handleSelectTemplate = (tpl: EditingTemplate) => {
+    if (!timeline) return;
+    setUndoStack((prev) => [...prev, timeline]);
+    onTimelineChange({
+      ...timeline,
+      aspect: tpl.defaultAspect,
+      style: {
+        id: tpl.id,
+        name: tpl.name,
+        backgroundDark: tpl.backgroundDark,
+        backgroundLight: tpl.backgroundLight,
+        inkDark: tpl.inkDark,
+        inkLight: tpl.inkLight,
+        accent: tpl.accent,
+        handle: timeline.style.handle || tpl.handle,
+      },
+    });
+  };
 
   const dims = timeline ? getCompositionDimensions(timeline.aspect) : { width: 1920, height: 1080 };
   const totalSec = timeline ? getTimelineDurationSec(timeline) : 0;
@@ -276,8 +299,20 @@ export function PreviewStage({
               />
             </div>
 
-            {/* Clickable Scene Seek Strip */}
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {/* Clickable Scene Seek Strip + Template Toggle */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setShowTemplates((v) => !v)}
+                className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer inline-flex items-center gap-1.5 ${
+                  showTemplates
+                    ? 'bg-[#232325] border-amber-500/70 text-[#ededed]'
+                    : 'bg-[#19191b] border-white/[0.08] text-[#a1a1a6] hover:text-[#ededed]'
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5" strokeWidth={1.5} />
+                {timeline.style.name}
+              </button>
               {timeline.scenes.map((scene, idx) => (
                 <button
                   key={scene.id}
@@ -294,6 +329,13 @@ export function PreviewStage({
                 </button>
               ))}
             </div>
+
+            {showTemplates && (
+              <TemplatePicker
+                activeTemplateId={timeline.style.id}
+                onSelectTemplate={handleSelectTemplate}
+              />
+            )}
 
             {/* Targeted Chat Edit Bar + Undo + Render Same-Component MP4 */}
             <div className="flex flex-wrap items-center gap-2">

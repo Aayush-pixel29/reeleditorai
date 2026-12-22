@@ -71,6 +71,7 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
             src={source}
             startFrom={Math.round(scene.from * fps)}
             endAt={Math.round(scene.to * fps)}
+            muted
             style={{
               width: '100%',
               height: '100%',

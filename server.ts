@@ -703,6 +703,14 @@ app.post('/api/motion/prepare', async (req, res) => {
 });
 
 /**
+ * All 16 built-in Capish/AutoClip templates + custom presets from style-reference/presets/.
+ */
+app.get('/api/templates', async (_req, res) => {
+  const presets = await listStylePresets(path.join(STYLE_DIR, 'presets'));
+  return res.json({ ok: true, templates: presets });
+});
+
+/**
  * Named JSON style presets (colors, fonts, handle — replaces 3-frame theme guessing).
  */
 app.get('/api/styles/presets', async (_req, res) => {
@@ -820,6 +828,8 @@ app.post('/api/timeline/render', async (req, res) => {
       concurrency: 1,
       x264Preset: 'ultrafast',
       crf: 24,
+      // Cap Chrome offthread video frame cache to prevent ERR_BLOB_OUT_OF_MEMORY on Windows
+      offthreadVideoCacheSizeInBytes: 64 * 1024 * 1024,
       outputLocation: outPath,
       inputProps: { timeline },
       onProgress: ({ progress }) => {
