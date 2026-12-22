@@ -916,6 +916,37 @@ app.get('/api/clips', async (_req, res) => {
   }
 });
 
+app.delete('/api/podcasts/:filename', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const safeName = sanitizeMediaFilename(req.params.filename);
+    if (!safeName) return res.status(400).json({ ok: false, error: 'Invalid filename.' });
+    const fullPath = path.join(RAW_VIDEO_DIR, safeName);
+    const toRemove = [fullPath, `${fullPath}.analysis.json`];
+
+    if (safeName.endsWith('.ytlink.json')) {
+      try {
+        const desc = JSON.parse(await fs.readFile(fullPath, 'utf8')) as YouTubeLinkDescriptor;
+        if (desc.transcriptFile) {
+          toRemove.push(path.join(RAW_VIDEO_DIR, sanitizeMediaFilename(desc.transcriptFile)));
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+    await Promise.all(toRemove.map((p) => fs.unlink(p).catch(() => undefined)));
+    return res.json({ ok: true, deleted: safeName });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete podcast.',
+    });
+  }
+});
+
+/**
+ * Deletes a rendered Short and its sidecar artifacts.
+ */
 app.delete('/api/clips/:id', async (req, res) => {
   try {
     const cleanId = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');

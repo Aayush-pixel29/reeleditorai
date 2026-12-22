@@ -42,6 +42,7 @@ interface ChatAgentPanelProps {
   onPickClip: (candidate: ClipCandidate) => void;
   onRenderClip: (candidate: ClipCandidate) => void;
   onSelectPodcast: (filename: string) => void;
+  onDeletePodcast: (filename: string) => void;
   onUploadPodcast: (file: File) => void;
   onUploadStyleRef: (file: File) => void;
   onClearStyleProfile: () => void;
@@ -67,6 +68,7 @@ export function ChatAgentPanel({
   onPickClip,
   onRenderClip,
   onSelectPodcast,
+  onDeletePodcast,
   onUploadPodcast,
   onUploadStyleRef,
   onClearStyleProfile,
@@ -247,6 +249,15 @@ export function ChatAgentPanel({
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    onClick={() => onDeletePodcast(selectedPodcast.filename)}
+                    title="Remove this podcast from raw-video/"
+                    aria-label="Delete podcast"
+                    className="text-[#85858b] hover:text-[#e5484d] cursor-pointer ml-0.5"
+                  >
+                    <X className="w-3 h-3" strokeWidth={1.6} />
+                  </button>
                 </div>
               )}
 

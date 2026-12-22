@@ -319,20 +319,30 @@ export default function App() {
           styleId: 'editorial-warm',
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setErrorBanner(data.error || 'Failed to generate motion timeline.');
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        setErrorBanner(`Server returned non-JSON (HTTP ${res.status}). Restart the server so /api/motion/prepare is loaded.`);
         return;
       }
-      setMotionTimeline(data.timeline as Timeline);
+      if (!res.ok || !data.ok) {
+        setErrorBanner(String(data.error || `Failed to generate motion timeline (HTTP ${res.status}).`));
+        return;
+      }
+      const tl = data.timeline as Timeline;
+      setMotionTimeline(tl);
       pushMessage({
         id: uid('a-motion'),
         role: 'assistant',
-        text: `Generated a ${data.timeline.scenes.length}-scene motion timeline (${(target.endSec - target.startSec).toFixed(1)}s) from the actual clip footage with ${data.wordCount} word timings. Click any scene pill to seek or type edits below the player.`,
+        text: `Generated a ${tl.scenes.length}-scene motion timeline (${(target.endSec - target.startSec).toFixed(1)}s) from the actual clip footage with ${String(data.wordCount ?? 0)} word timings. Click any scene pill to seek or type edits below the player.`,
         createdAt: new Date().toISOString(),
       });
-    } catch {
-      setErrorBanner('Network error calling /api/motion/prepare.');
+    } catch (err) {
+      setErrorBanner(
+        `Could not reach /api/motion/prepare (${err instanceof Error ? err.message : 'network error'}).`
+      );
     } finally {
       setPreparingMotion(false);
     }
@@ -342,6 +352,19 @@ export default function App() {
     setPreviewCandidate(cand);
     setActiveLayout(cand.recommendedLayout);
     void handleGenerateMotion(cand);
+  };
+
+  const handleDeletePodcast = async (filename: string) => {
+    if (!filename) return;
+    await fetch(`/api/podcasts/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+    setPodcasts((prev) => {
+      const next = prev.filter((p) => p.filename !== filename);
+      if (selectedPodcastName === filename) {
+        setSelectedPodcastName(next[0]?.filename || '');
+        setPreviewCandidate(null);
+      }
+      return next;
+    });
   };
 
   const handleDeleteRendered = async (id: string) => {
@@ -514,6 +537,7 @@ export default function App() {
               });
             }
           }}
+          onDeletePodcast={(filename) => void handleDeletePodcast(filename)}
           onUploadPodcast={(file) => void handleUploadPodcast(file)}
           onUploadStyleRef={(file) => void handleUploadStyleRef(file)}
           onClearStyleProfile={() => {
