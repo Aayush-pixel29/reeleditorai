@@ -1,0 +1,10 @@
+{
+  "id": "amber-studio",
+  "name": "Amber Studio",
+  "backgroundDark": "#0F0F10",
+  "backgroundLight": "#F4F1E8",
+  "inkDark": "#141415",
+  "inkLight": "#EDEDED",
+  "accent": "#F59E0B",
+  "handle": "@cutcraft"
+}

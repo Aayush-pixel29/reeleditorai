@@ -14,6 +14,9 @@ raw-video/*.mkv
 raw-video/*.m4a
 raw-video/*.mp3
 raw-video/*.json
+style-reference/*.mp4
+style-reference/*.png
+style-reference/*.jpg
 broll/*.mp4
 broll/*.png
 broll/*.jpg

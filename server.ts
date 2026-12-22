@@ -32,6 +32,17 @@ import {
   runChatTurn,
 } from './server/chatAgent.js';
 import {
+  generateTimelineWithDirector,
+  listStylePresets,
+  patchTimelineFromChat,
+} from './server/directorAgent.js';
+import {
+  TimelineSchema,
+  getCompositionDimensions,
+  getTimelineDurationSec,
+  type Timeline,
+} from './src/types/timeline.js';
+import {
   generateClipCaptionsWithGemini,
   generateGeminiBroll,
   reviewClipWithGemini,
@@ -464,6 +475,143 @@ app.post('/api/styles/analyze', async (req, res) => {
     if (tempPath) {
       await fs.unlink(tempPath).catch(() => undefined);
     }
+  }
+});
+
+/**
+ * Named JSON style presets (colors, fonts, handle — replaces 3-frame theme guessing).
+ */
+app.get('/api/styles/presets', async (_req, res) => {
+  const presets = await listStylePresets(path.join(STYLE_DIR, 'presets'));
+  return res.json({ ok: true, presets });
+});
+
+/**
+ * Director Agent: generates a Zod-validated Remotion Timeline JSON from word timings.
+ */
+app.post('/api/timeline/generate', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const {
+      sourceUrl = '',
+      durationSec = 41.6,
+      aspect = '16:9',
+      words = [],
+      styleId = 'editorial-warm',
+      userNote = '',
+    } = req.body ?? {};
+    const presets = await listStylePresets(path.join(STYLE_DIR, 'presets'));
+    const chosenStyle =
+      presets.find((p) => p.id === styleId) ||
+      presets[0] || {
+        id: 'editorial-warm',
+        name: 'Editorial Warm',
+        backgroundDark: '#070708',
+        backgroundLight: '#F5F2EB',
+        inkDark: '#161618',
+        inkLight: '#F5F2EB',
+        accent: '#D9483B',
+        handle: '@cutcraft',
+      };
+
+    const timeline = await generateTimelineWithDirector({
+      sourceUrl: String(sourceUrl || ''),
+      durationSec: Number(durationSec) || 41.6,
+      aspect: aspect === '9:16' ? '9:16' : '16:9',
+      words: Array.isArray(words) ? words : [],
+      style: chosenStyle,
+      userNote: String(userNote || ''),
+    });
+    return res.json({ ok: true, timeline });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Director timeline generation failed.',
+    });
+  }
+});
+
+/**
+ * Targeted chat edit on a single scene (returns new validated Timeline for Undo stack).
+ */
+app.post('/api/timeline/patch', (req, res) => {
+  try {
+    const timeline = TimelineSchema.parse(req.body?.timeline);
+    const instruction = String(req.body?.instruction || '').trim();
+    if (!instruction) {
+      return res.status(400).json({ ok: false, error: 'Provide a timeline edit instruction.' });
+    }
+    const result = patchTimelineFromChat(timeline, instruction);
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Timeline patch failed.',
+    });
+  }
+});
+
+/**
+ * Renders a validated Timeline using the exact same Remotion composition as @remotion/player.
+ */
+app.post('/api/timeline/render', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const timeline: Timeline = TimelineSchema.parse(req.body?.timeline);
+    const clipId = `motion-${Date.now()}`;
+    const outPath = path.join(EXPORTS_DIR, `${clipId}.mp4`);
+
+    const [{ bundle }, { selectComposition, renderMedia }] = await Promise.all([
+      import('@remotion/bundler'),
+      import('@remotion/renderer'),
+    ]);
+
+    const bundleLocation = await bundle({
+      entryPoint: path.resolve(__dirname, 'remotion', 'index.ts'),
+      webpackOverride: (cfg) => cfg,
+    });
+    const composition = await selectComposition({
+      serveUrl: bundleLocation,
+      id: 'MotionPodcast',
+      inputProps: { timeline },
+    });
+    const dims = getCompositionDimensions(timeline.aspect);
+    const dur = getTimelineDurationSec(timeline);
+
+    await renderMedia({
+      composition: {
+        ...composition,
+        width: dims.width,
+        height: dims.height,
+        durationInFrames: Math.max(1, Math.round(dur * timeline.fps)),
+      },
+      serveUrl: bundleLocation,
+      codec: 'h264',
+      concurrency: 1,
+      x264Preset: 'ultrafast',
+      crf: 24,
+      outputLocation: outPath,
+      inputProps: { timeline },
+    });
+
+    await fs.writeFile(
+      path.join(EXPORTS_DIR, `${clipId}-timeline.json`),
+      JSON.stringify(timeline, null, 2),
+      'utf8'
+    );
+
+    return res.json({
+      ok: true,
+      mp4Url: `/exports/${clipId}.mp4`,
+      mp4Filename: `${clipId}.mp4`,
+      timelineUrl: `/exports/${clipId}-timeline.json`,
+      specs: { width: dims.width, height: dims.height, durationSec: dur, fps: timeline.fps },
+    });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Remotion render failed.',
+    });
   }
 });
 

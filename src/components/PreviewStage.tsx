@@ -1,5 +1,23 @@
-import React, { useState } from 'react';
-import { Check, Code2, Download, Loader2, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Player, type PlayerRef } from '@remotion/player';
+import {
+  Check,
+  Code2,
+  Download,
+  Film,
+  Loader2,
+  ShieldCheck,
+  Trash2,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import { MotionPodcastComposition } from '../../remotion/MotionPodcastComposition';
+import { REFERENCE_TIMELINE_FULL } from '../../remotion/referenceTimeline';
+import {
+  getCompositionDimensions,
+  getTimelineDurationSec,
+  type Timeline,
+} from '../types/timeline';
 import type {
   ClipCandidate,
   FramingLayout,
@@ -17,8 +35,8 @@ function fmtTime(sec: number): string {
 }
 
 interface PreviewStageProps {
-  monitorMode: 'source' | 'rendered';
-  onMonitorModeChange: (mode: 'source' | 'rendered') => void;
+  monitorMode: 'source' | 'rendered' | 'motion';
+  onMonitorModeChange: (mode: 'source' | 'rendered' | 'motion') => void;
   selectedPodcast: PodcastSourceFile | null;
   previewCandidate: ClipCandidate | null;
   activeLayout: FramingLayout;
@@ -49,9 +67,23 @@ export function PreviewStage({
   onUploadActive,
   onApprovePublish,
 }: PreviewStageProps) {
+  const playerRef = useRef<PlayerRef | null>(null);
   const [uploading, setUploading] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+
+  // Live Remotion Motion-Graphics Timeline + Undo Stack
+  const [timeline, setTimeline] = useState<Timeline>(REFERENCE_TIMELINE_FULL);
+  const [undoStack, setUndoStack] = useState<Timeline[]>([]);
+  const [patchDraft, setPatchDraft] = useState('');
+  const [patching, setPatching] = useState(false);
+  const [motionRendering, setMotionRendering] = useState(false);
+  const [motionResult, setMotionResult] = useState<{ mp4Url: string; mp4Filename: string } | null>(null);
+  const [motionError, setMotionError] = useState('');
+
+  const dims = getCompositionDimensions(timeline.aspect);
+  const totalSec = getTimelineDurationSec(timeline);
+  const durationInFrames = Math.max(1, Math.round(totalSec * timeline.fps));
 
   const previewStart = previewCandidate?.startSec ?? 0;
   const previewEnd = previewCandidate?.endSec ?? Math.min(38, selectedPodcast?.durationSec || 38);
@@ -76,11 +108,77 @@ export function PreviewStage({
     }
   };
 
+  const handlePatchTimeline = async () => {
+    const clean = patchDraft.trim();
+    if (!clean) return;
+    setPatching(true);
+    setMotionError('');
+    try {
+      const res = await fetch('/api/timeline/patch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeline, instruction: clean }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setMotionError(data.error || 'Could not apply edit.');
+        return;
+      }
+      setUndoStack((prev) => [...prev, timeline]);
+      setTimeline(data.timeline as Timeline);
+      setPatchDraft('');
+    } catch {
+      setMotionError('Network error patching timeline.');
+    } finally {
+      setPatching(false);
+    }
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    setTimeline(prev);
+  };
+
+  const handleRenderMotion = async () => {
+    setMotionRendering(true);
+    setMotionError('');
+    try {
+      const res = await fetch('/api/timeline/render', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeline }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setMotionError(data.error || 'Remotion render failed.');
+        return;
+      }
+      setMotionResult({ mp4Url: data.mp4Url, mp4Filename: data.mp4Filename });
+    } catch {
+      setMotionError('Network error rendering Remotion composition.');
+    } finally {
+      setMotionRendering(false);
+    }
+  };
+
   return (
     <section className="flex flex-col min-h-0 h-full bg-[#141415] p-5 gap-4 overflow-y-auto">
       {/* Top Mode Toggle */}
-      <div className="flex items-center justify-between gap-3 shrink-0">
+      <div className="flex items-center justify-between gap-3 shrink-0 flex-wrap">
         <div className="inline-flex p-0.5 rounded-lg bg-[#0f0f10] border border-white/[0.08]">
+          <button
+            type="button"
+            onClick={() => onMonitorModeChange('motion')}
+            className={`h-7 px-3 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              monitorMode === 'motion'
+                ? 'bg-[#232325] text-[#ededed]'
+                : 'text-[#85858b] hover:text-[#ededed]'
+            }`}
+          >
+            Motion scenes ({timeline.aspect})
+          </button>
           <button
             type="button"
             onClick={() => onMonitorModeChange('rendered')}
@@ -90,7 +188,7 @@ export function PreviewStage({
                 : 'text-[#85858b] hover:text-[#ededed]'
             }`}
           >
-            Short preview ({renderedClips.length})
+            Rendered ({renderedClips.length})
           </button>
           <button
             type="button"
@@ -105,6 +203,11 @@ export function PreviewStage({
           </button>
         </div>
 
+        {monitorMode === 'motion' && (
+          <span className="text-xs font-mono-tabular text-[#a1a1a6]">
+            {dims.width}×{dims.height} · {totalSec.toFixed(1)}s · {timeline.scenes.length} scenes
+          </span>
+        )}
         {monitorMode === 'rendered' && activeRendered && (
           <span className="text-xs font-mono-tabular text-[#4cc38a]">
             {activeRendered.review.specs.width}×{activeRendered.review.specs.height} ·{' '}
@@ -114,9 +217,107 @@ export function PreviewStage({
         )}
       </div>
 
-      {/* Main 9:16 Stage */}
+      {/* Main Stage */}
       <div className="flex-1 flex flex-col items-center justify-center min-h-[380px] gap-4">
-        {monitorMode === 'rendered' ? (
+        {monitorMode === 'motion' ? (
+          <div className="w-full max-w-[760px] space-y-3">
+            <div className="rounded-2xl overflow-hidden border border-white/[0.1] bg-[#070708]">
+              <Player
+                ref={playerRef}
+                component={MotionPodcastComposition}
+                inputProps={{ timeline }}
+                durationInFrames={durationInFrames}
+                fps={timeline.fps}
+                compositionWidth={dims.width}
+                compositionHeight={dims.height}
+                controls
+                style={{
+                  width: '100%',
+                  maxHeight: timeline.aspect === '9:16' ? '52vh' : '46vh',
+                  aspectRatio: timeline.aspect === '9:16' ? '9 / 16' : '16 / 9',
+                  margin: '0 auto',
+                }}
+              />
+            </div>
+
+            {/* Clickable Scene Seek Strip */}
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {timeline.scenes.map((scene, idx) => (
+                <button
+                  key={scene.id}
+                  type="button"
+                  onClick={() => playerRef.current?.seekTo(Math.round(scene.from * timeline.fps))}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#19191b] border border-white/[0.08] hover:border-amber-500/60 text-left cursor-pointer"
+                >
+                  <div className="text-[11px] font-medium text-[#ededed]">
+                    {idx + 1}. {scene.type}
+                  </div>
+                  <div className="text-[10px] font-mono-tabular text-[#85858b]">
+                    {scene.from.toFixed(1)}s–{scene.to.toFixed(1)}s
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Targeted Chat Edit Bar + Undo + Render Same-Component MP4 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={patchDraft}
+                onChange={(e) => setPatchDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handlePatchTimeline();
+                }}
+                placeholder='Edit scene: "zoom on guest at 0:11", "switch to 9:16", "handle @yourname"'
+                className="flex-1 min-w-[240px] h-9 px-3 rounded-lg bg-[#19191b] border border-white/[0.1] text-xs text-[#ededed] placeholder:text-[#85858b] focus:outline-none focus:border-white/[0.25]"
+              />
+              <button
+                type="button"
+                disabled={patching || !patchDraft.trim() || isStaticHost}
+                onClick={() => void handlePatchTimeline()}
+                className="h-9 px-3 rounded-lg bg-[#232325] border border-white/[0.1] text-xs text-[#ededed] cursor-pointer disabled:opacity-40"
+              >
+                {patching ? 'Applying...' : 'Apply'}
+              </button>
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+                title="Undo last timeline edit"
+                className="h-9 px-2.5 rounded-lg bg-[#19191b] border border-white/[0.08] text-xs text-[#a1a1a6] hover:text-[#ededed] cursor-pointer disabled:opacity-30 inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                disabled={motionRendering || isStaticHost}
+                onClick={() => void handleRenderMotion()}
+                className="h-9 px-3.5 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {motionRendering ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <Film className="w-3.5 h-3.5" strokeWidth={1.5} />
+                )}
+                Render MP4
+              </button>
+              {motionResult && (
+                <a
+                  href={motionResult.mp4Url}
+                  download={motionResult.mp4Filename}
+                  className="h-9 px-3 rounded-lg bg-[#4cc38a]/15 border border-[#4cc38a]/40 text-xs font-medium text-[#4cc38a] inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  Download
+                </a>
+              )}
+            </div>
+
+            {motionError && (
+              <div className="text-xs text-[#e5484d]">{motionError}</div>
+            )}
+          </div>
+        ) : monitorMode === 'rendered' ? (
           activeRendered ? (
             <div className="w-full max-w-[320px] aspect-[9/16] rounded-2xl bg-black border border-white/[0.1] overflow-hidden relative">
               <video
@@ -129,7 +330,7 @@ export function PreviewStage({
             </div>
           ) : (
             <div className="w-full max-w-[320px] aspect-[9/16] rounded-2xl bg-[#19191b] border border-white/[0.08] flex items-center justify-center p-6 text-center text-xs text-[#85858b]">
-              Your rendered 9:16 Short will appear here. Paste a YouTube link or click Cut on any clip in the chat.
+              Your rendered Short will appear here. Switch to Motion scenes above to preview the live Remotion timeline.
             </div>
           )
         ) : selectedPodcast ? (
@@ -160,9 +361,9 @@ export function PreviewStage({
           </div>
         )}
 
-        {/* Single-Row Export & Publish Actions for Active Short */}
-        {activeRendered && (
-          <div className="w-full max-w-[520px] flex flex-wrap items-center justify-center gap-2">
+        {/* Single-Row Export & Private-First Publish Gate for Rendered Shorts */}
+        {monitorMode !== 'motion' && activeRendered && (
+          <div className="w-full max-w-[560px] flex flex-wrap items-center justify-center gap-2">
             {activeRendered.openfilmUrl && (
               <a
                 href={activeRendered.openfilmUrl}

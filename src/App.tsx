@@ -38,7 +38,7 @@ export default function App() {
 
   const [renderedClips, setRenderedClips] = useState<RenderedShortRecord[]>([]);
   const [activeRenderedId, setActiveRenderedId] = useState('');
-  const [monitorMode, setMonitorMode] = useState<'source' | 'rendered'>('rendered');
+  const [monitorMode, setMonitorMode] = useState<'source' | 'rendered' | 'motion'>('motion');
 
   const [activeTheme, setActiveTheme] = useState<CaptionTheme>('editorial-contrast');
   const [activeLayout, setActiveLayout] = useState<FramingLayout>('split-2up');

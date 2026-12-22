@@ -1,0 +1,10 @@
+{
+  "id": "editorial-classic",
+  "name": "Editorial Classic",
+  "backgroundDark": "#070708",
+  "backgroundLight": "#F6F6F6",
+  "inkDark": "#111113",
+  "inkLight": "#F6F6F6",
+  "accent": "#111113",
+  "handle": "@cutcraft"
+}
