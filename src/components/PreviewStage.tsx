@@ -339,7 +339,7 @@ export function PreviewStage({
               </button>
               {motionResult && (
                 <a
-                  href={motionResult.mp4Url}
+                  href={`${motionResult.mp4Url}?download=1`}
                   download={motionResult.mp4Filename}
                   className="h-9 px-3 rounded-lg bg-[#4cc38a]/15 border border-[#4cc38a]/40 text-xs font-medium text-[#4cc38a] inline-flex items-center gap-1.5"
                 >
@@ -413,7 +413,7 @@ export function PreviewStage({
               </a>
             )}
             <a
-              href={activeRendered.mp4Url}
+              href={`${activeRendered.mp4Url}?download=1`}
               download={activeRendered.mp4Filename}
               className="h-9 px-3 rounded-lg bg-[#19191b] border border-white/[0.1] hover:border-white/[0.22] text-xs text-[#ededed] inline-flex items-center gap-1.5"
             >

@@ -242,7 +242,11 @@ export async function transcribeWithFasterWhisper(
   const { stdout } = await execFileAsync(
     'python',
     ['-c', pyScript, mediaPath, modelSize],
-    { timeout: 300000, maxBuffer: 20 * 1024 * 1024 }
+    {
+      timeout: 300000,
+      maxBuffer: 20 * 1024 * 1024,
+      env: { ...process.env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1' },
+    }
   );
   const parsed = JSON.parse(stdout.trim() || '[]') as TranscriptSegment[];
   if (!Array.isArray(parsed) || parsed.length === 0) {

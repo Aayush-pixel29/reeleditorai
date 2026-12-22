@@ -142,7 +142,17 @@ app.use('/api', (req, res, next) => {
 // Serve media folders with byte-range streaming for smooth scrubbing
 app.use('/raw-video', express.static(RAW_VIDEO_DIR, { acceptRanges: true }));
 app.use('/broll', express.static(BROLL_DIR, { acceptRanges: true }));
-app.use('/exports', express.static(EXPORTS_DIR, { acceptRanges: true }));
+app.use(
+  '/exports',
+  (req, res, next) => {
+    if (req.query.download === '1') {
+      const name = path.basename(req.path);
+      res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    }
+    next();
+  },
+  express.static(EXPORTS_DIR, { acceptRanges: true })
+);
 
 app.get('/api/health', (_req, res) => {
   const hasGeminiKey = Boolean(
@@ -765,6 +775,8 @@ app.post('/api/timeline/patch', (req, res) => {
   }
 });
 
+let cachedRemotionBundle: string | null = null;
+
 /**
  * Renders a validated Timeline using the exact same Remotion composition as @remotion/player.
  */
@@ -780,10 +792,13 @@ app.post('/api/timeline/render', async (req, res) => {
       import('@remotion/renderer'),
     ]);
 
-    const bundleLocation = await bundle({
-      entryPoint: path.resolve(__dirname, 'remotion', 'index.ts'),
-      webpackOverride: (cfg) => cfg,
-    });
+    if (!cachedRemotionBundle) {
+      cachedRemotionBundle = await bundle({
+        entryPoint: path.resolve(__dirname, 'remotion', 'index.ts'),
+        webpackOverride: (cfg) => cfg,
+      });
+    }
+    const bundleLocation = cachedRemotionBundle;
     const composition = await selectComposition({
       serveUrl: bundleLocation,
       id: 'MotionPodcast',
@@ -792,6 +807,7 @@ app.post('/api/timeline/render', async (req, res) => {
     const dims = getCompositionDimensions(timeline.aspect);
     const dur = getTimelineDurationSec(timeline);
 
+    let lastPct = -1;
     await renderMedia({
       composition: {
         ...composition,
@@ -806,6 +822,13 @@ app.post('/api/timeline/render', async (req, res) => {
       crf: 24,
       outputLocation: outPath,
       inputProps: { timeline },
+      onProgress: ({ progress }) => {
+        const pct = Math.floor(progress * 100);
+        if (pct >= lastPct + 20) {
+          lastPct = pct;
+          console.log(`[Remotion Render ${clipId}] ${pct}%`);
+        }
+      },
     });
 
     await fs.writeFile(
