@@ -3,16 +3,16 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
-    --font-body: 'DM Sans', system-ui, sans-serif;
+    --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --ease-out-studio: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   html,
   body {
-    font-family: var(--font-body);
-    background-color: #0b0e14;
-    color: #f1f5f9;
+    font-family: var(--font-sans);
+    background-color: #141415;
+    color: #ededed;
     overflow-x: hidden;
   }
 
@@ -20,13 +20,9 @@
   h2,
   h3,
   h4 {
-    font-family: var(--font-display);
+    font-family: var(--font-sans);
     text-wrap: balance;
   }
-}
-
-.font-display {
-  font-family: var(--font-display);
 }
 
 .font-mono-tabular {
@@ -38,23 +34,22 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle studio scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e14;
+  background: #0f0f10;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #273043;
+  background: #28282c;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4863;
+  background: #3a3a40;
 }
 
 @media (prefers-reduced-motion: reduce) {

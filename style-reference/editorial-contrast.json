@@ -1,0 +1,31 @@
+{
+  "id": "editorial-contrast",
+  "name": "Editorial Contrast Podcast Clip",
+  "derivedFrom": "WhatsApp_Video_2026-12-22_at_2.49.44_PM.mp4 (41.6s, 30fps, 16:9 ref)",
+  "captionTheme": "editorial-contrast",
+  "palette": {
+    "studioBackdrop": "#070708",
+    "studioText": "#f6f6f6",
+    "cardBackdrop": "#f6f6f6",
+    "cardText": "#111113"
+  },
+  "typography": {
+    "studioCaptionSizePx": 52,
+    "studioCaptionWeight": 400,
+    "cardHeroSizePx": 88,
+    "cardHeroWeight": 800,
+    "caseRule": "Lowercase conversational cues on dark footage; uppercase hero keywords on stark white cutaway cards"
+  },
+  "pacing": {
+    "cutIntervalSec": "2.5-4.5",
+    "cardEveryNCues": 6,
+    "cardOffsetIndex": 2,
+    "maxShortSec": 59,
+    "audioLoudnessLufs": -14
+  },
+  "framing": {
+    "soloSpeaker": "center",
+    "twoSpeakerDialogue": "split-2up",
+    "slidesOrDiagrams": "blur-pad"
+  }
+}

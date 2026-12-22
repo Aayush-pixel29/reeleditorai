@@ -16,7 +16,6 @@ export interface StoredYouTubeToken {
 const YOUTUBE_SCOPES = [
   'https://www.googleapis.com/auth/youtube',
   'https://www.googleapis.com/auth/youtube.upload',
-  'https://www.googleapis.com/auth/youtube.readonly',
 ].join(' ');
 
 export function getYouTubeOAuthConfig() {
@@ -48,7 +47,7 @@ export async function writeStoredYouTubeToken(
   tokenPath: string,
   token: StoredYouTubeToken
 ): Promise<void> {
-  await fs.writeFile(tokenPath, JSON.stringify(token, null, 2), 'utf8');
+  await fs.writeFile(tokenPath, JSON.stringify(token, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
 export function buildYouTubeAuthUrl(state: string): string {
@@ -259,6 +258,7 @@ export async function uploadVideoToYouTube(options: {
   tags: string[];
   privacyStatus: 'public' | 'unlisted' | 'private';
   selfDeclaredMadeForKids: boolean;
+  containsSyntheticMedia?: boolean;
 }) {
   const token = await getValidYouTubeAccessToken(options.tokenPath);
   const fileBuffer = await fs.readFile(options.videoFilePath);
@@ -285,6 +285,7 @@ export async function uploadVideoToYouTube(options: {
         status: {
           privacyStatus: options.privacyStatus,
           selfDeclaredMadeForKids: options.selfDeclaredMadeForKids,
+          containsSyntheticMedia: Boolean(options.containsSyntheticMedia),
         },
       }),
     }

@@ -1,1172 +1,1199 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Undo2, Redo2, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AgentProfile,
-  AgentRunStep,
-  AudioMix,
-  CartoonScene,
-  CartoonStyle,
-  ColorGrade,
-  McpConfig,
-  RawVideoProject,
-  ReelReviewReport,
-  StorageConfig,
-  StoryPart,
-  StorySeries,
-  StudioTab,
-  SubtitleCue,
-  SubtitleStyle,
-  TextOverlay,
-  TokenUsageStats,
-  ViralTrendReport,
+  Check,
+  Code2,
+  Download,
+  ExternalLink,
+  Film,
+  FolderUp,
+  Link2,
+  Loader2,
+  Play,
+  Scissors,
+  Trash2,
+  Upload,
+  Youtube,
+} from 'lucide-react';
+import { ChannelDrawer } from './components/ChannelDrawer';
+import type {
+  AgentStepState,
+  CaptionLanguageMode,
+  CaptionTheme,
+  ClipCandidate,
+  FramingLayout,
+  PodcastAnalysis,
+  PodcastSourceFile,
+  RenderedShortRecord,
 } from './types/studio';
-import { DEFAULT_RAW_PROJECT, PRESET_STORY_SERIES } from './data/presets';
-import {
-  applyAiRawEditPatch,
-  applyReferenceStyleToRaw,
-  DEFAULT_AGENT_PROFILES,
-  generateLocalStorySeries,
-  hydrateAiStorySeries,
-  parseLocalRawEditCommand,
-  reviewReelLocally,
-} from './engine/localBrain';
-import { getPartTotalDuration } from './engine/cartoonRenderer';
-import { VideoMonitor } from './components/VideoMonitor';
-import { StoryDirectorPanel } from './components/StoryDirectorPanel';
-import { RawEditorPanel } from './components/RawEditorPanel';
-import { StudioInspector } from './components/StudioInspector';
-import { ReelFeedView } from './components/ReelFeedView';
-import { YouTubeMcpView } from './components/YouTubeMcpView';
-import { ExportModal, ExportRequestConfig, ExportStatusState } from './components/ExportModal';
-import { AgentPipelineBar } from './components/AgentPipelineBar';
-import { ViralTrendsView } from './components/ViralTrendsView';
-import { SettingsAgentsView } from './components/SettingsAgentsView';
 
-const STORAGE_SERIES_KEY = 'cutcraft_story_series_v1';
-const STORAGE_MCP_KEY = 'cutcraft_mcp_config_v1';
-const STORAGE_TOKENS_KEY = 'cutcraft_token_stats_v1';
-const STORAGE_AGENTS_KEY = 'cutcraft_agents_v1';
-const STORAGE_HOSTING_KEY = 'cutcraft_storage_config_v1';
-const MAX_HISTORY = 25;
-
-const DEFAULT_MCP_CONFIG: McpConfig = {
-  serverUrl: '',
-  authToken: '',
-  channelHandle: '@cutcraft_shorts',
-  defaultVisibility: 'private',
-  defaultCaptionStyle: 'story-hook',
-  autoIncludePartNumber: true,
-};
-
-const DEFAULT_STORAGE_CONFIG: StorageConfig = {
-  mode: 'local-tunnel',
-  tunnelBaseUrl: '',
-  supabaseUrl: '',
-  supabaseBucket: 'reels',
-  supabaseAnonKey: '',
-};
-
-function loadInitialSeries(): StorySeries[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_SERIES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // ignore corrupted local storage
+function formatTimecode(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
-  return PRESET_STORY_SERIES;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function loadInitialMcp(): McpConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_MCP_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_MCP_CONFIG,
-        ...parsed,
-        channelHandle: parsed.channelHandle || parsed.igAccountHandle || DEFAULT_MCP_CONFIG.channelHandle,
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_MCP_CONFIG;
+function formatSizeMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return 'Linked · 0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function loadInitialTokenStats(): TokenUsageStats {
-  try {
-    const raw = localStorage.getItem(STORAGE_TOKENS_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {
-    // ignore
-  }
-  return {
-    sessionPromptTokens: 0,
-    sessionOutputTokens: 0,
-    callsCount: 0,
-    localZeroTokenRuns: 0,
-    estimatedSavedTokens: 0,
-  };
-}
-
-function loadInitialAgents(): AgentProfile[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_AGENTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_AGENT_PROFILES;
-}
-
-function loadInitialStorage(): StorageConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_HOSTING_KEY);
-    if (raw) return { ...DEFAULT_STORAGE_CONFIG, ...JSON.parse(raw) };
-  } catch {
-    // ignore
-  }
-  return DEFAULT_STORAGE_CONFIG;
-}
+const INITIAL_STEPS: AgentStepState[] = [
+  { id: 'scout', name: '1. Scout', role: 'Gemini audio analysis', status: 'idle', detail: 'Idle' },
+  { id: 'captions', name: '2. Captions', role: 'Kinetic word timing', status: 'idle', detail: 'Idle' },
+  { id: 'broll', name: '3. B-Roll', role: 'Gemini Veo / visual', status: 'idle', detail: 'Optional' },
+  { id: 'render-qa', name: '4. Render & QA', role: 'FFmpeg 9:16 + Vision', status: 'idle', detail: 'Idle' },
+];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('story');
-  const [lastEditorMode, setLastEditorMode] = useState<'story' | 'raw'>('story');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  const [seriesList, setSeriesList] = useState<StorySeries[]>(loadInitialSeries);
-  const [activeSeriesId, setActiveSeriesId] = useState<string>(() => loadInitialSeries()[0].id);
-  const [activePartIndex, setActivePartIndex] = useState<number>(0);
-
-  const [rawProject, setRawProject] = useState<RawVideoProject>(DEFAULT_RAW_PROJECT);
-  const [mcpConfig, setMcpConfig] = useState<McpConfig>(loadInitialMcp);
-  const [tokenStats, setTokenStats] = useState<TokenUsageStats>(loadInitialTokenStats);
-  const [agents, setAgents] = useState<AgentProfile[]>(loadInitialAgents);
-  const [storageConfig, setStorageConfig] = useState<StorageConfig>(loadInitialStorage);
-  const [lastTrendReport, setLastTrendReport] = useState<ViralTrendReport | null>(null);
-
-  // Undo / Redo history stacks
-  const [storyPast, setStoryPast] = useState<StorySeries[][]>([]);
-  const [storyFuture, setStoryFuture] = useState<StorySeries[][]>([]);
-  const [rawPast, setRawPast] = useState<RawVideoProject[]>([]);
-  const [rawFuture, setRawFuture] = useState<RawVideoProject[]>([]);
-
-  const [engineMode, setEngineMode] = useState<'ai' | 'local'>('ai');
-  const [currentTime, setCurrentTime] = useState<number>(0);
-  const [selectedSceneIdx, setSelectedSceneIdx] = useState<number>(0);
-  const [selectedSubtitleId, setSelectedSubtitleId] = useState<string | null>(null);
-
-  const [isGeneratingStory, setIsGeneratingStory] = useState(false);
-  const [storyError, setStoryError] = useState<{ message: string; canFallbackLocal: boolean } | null>(
-    null
-  );
-
-  const [isProcessingRaw, setIsProcessingRaw] = useState(false);
-  const [rawError, setRawError] = useState<{ message: string; canFallbackLocal: boolean } | null>(
-    null
-  );
-
-  // Multi-Agent Pipeline State (Writer -> Editor -> Reviewer)
-  const [pipelineSteps, setPipelineSteps] = useState<AgentRunStep[]>([
-    { agentId: 'writer', agentName: 'Writer', status: 'done', summary: 'Preset script ready', tokensUsed: 0 },
-    { agentId: 'editor', agentName: 'Code Editor', status: 'done', summary: '9:16 Canvas ready', tokensUsed: 0 },
-    { agentId: 'reviewer', agentName: 'YT Reviewer', status: 'idle', summary: 'Pending audit', tokensUsed: 0 },
-  ]);
-  const [reelReview, setReelReview] = useState<ReelReviewReport | null>(null);
-  const [isReviewingReel, setIsReviewingReel] = useState(false);
-
-  const [editBanner, setEditBanner] = useState<{ message: string; canUndo: boolean } | null>(null);
-  const editBannerTimerRef = useRef<number | null>(null);
-
-  const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [exportRequest, setExportRequest] = useState<ExportRequestConfig | null>(null);
-  const [cancelExportSignal, setCancelExportSignal] = useState(0);
-  const [exportState, setExportState] = useState<ExportStatusState>({
-    exporting: false,
-    progress: 0,
-    message: '',
+  const [isStaticHost, setIsStaticHost] = useState(false);
+  const [geminiStatus, setGeminiStatus] = useState<{ configured: boolean; model: string }>({
+    configured: false,
+    model: 'gemini-3.5-flash',
   });
+  const [oauth, setOauth] = useState<{
+    configured: boolean;
+    connected: boolean;
+    channel: { id: string; title: string; customUrl?: string } | null;
+  }>({ configured: false, connected: false, channel: null });
+  const [channelDrawerOpen, setChannelDrawerOpen] = useState(false);
 
-  const showEditBanner = useCallback((message: string, canUndo = true) => {
-    setEditBanner({ message, canUndo });
-    if (editBannerTimerRef.current) {
-      window.clearTimeout(editBannerTimerRef.current);
+  // Source Podcasts & Scout Analysis
+  const [podcasts, setPodcasts] = useState<PodcastSourceFile[]>([]);
+  const [analyses, setAnalyses] = useState<Record<string, PodcastAnalysis>>({});
+  const [selectedPodcastName, setSelectedPodcastName] = useState('');
+  const [ytImportUrl, setYtImportUrl] = useState('');
+  const [focusPrompt, setFocusPrompt] = useState('');
+  const [uploadingSource, setUploadingSource] = useState(false);
+  const [importingYt, setImportingYt] = useState(false);
+  const [scouting, setScouting] = useState(false);
+
+  // Active Clip Editor State
+  const [selectedCandidateId, setSelectedCandidateId] = useState('');
+  const [clipTitle, setClipTitle] = useState('Podcast highlight #Shorts');
+  const [startSec, setStartSec] = useState(0);
+  const [endSec, setEndSec] = useState(38);
+  const [layout, setLayout] = useState<FramingLayout>('center');
+  const [burnCaptions, setBurnCaptions] = useState(true);
+  const [captionLanguage, setCaptionLanguage] = useState<CaptionLanguageMode>('auto');
+  const [captionTheme, setCaptionTheme] = useState<CaptionTheme>('amber-bold');
+  const [includeBroll, setIncludeBroll] = useState(false);
+  const [brollPrompt, setBrollPrompt] = useState('');
+
+  // Monitor & Rendered Shorts
+  const [monitorMode, setMonitorMode] = useState<'source' | 'rendered'>('source');
+  const [ytEmbedNonce, setYtEmbedNonce] = useState(0);
+  const [renderedClips, setRenderedClips] = useState<RenderedShortRecord[]>([]);
+  const [activeRenderedId, setActiveRenderedId] = useState('');
+  const [rendering, setRendering] = useState(false);
+  const [steps, setSteps] = useState<AgentStepState[]>(INITIAL_STEPS);
+  const [errorBanner, setErrorBanner] = useState('');
+
+  // YouTube Publish State
+  const [ytTitle, setYtTitle] = useState('');
+  const [ytDesc, setYtDesc] = useState('');
+  const [ytTags, setYtTags] = useState('Shorts, Podcast');
+  const [ytPrivacy, setYtPrivacy] = useState<'private' | 'unlisted' | 'public'>('private');
+  const [syntheticMedia, setSyntheticMedia] = useState(false);
+  const [publishingYt, setPublishingYt] = useState(false);
+  const [publishResult, setPublishResult] = useState('');
+
+  const selectedPodcast = useMemo(
+    () => podcasts.find((p) => p.filename === selectedPodcastName) || null,
+    [podcasts, selectedPodcastName]
+  );
+
+  const activeAnalysis = selectedPodcastName ? analyses[selectedPodcastName] || null : null;
+
+  const activeRendered = useMemo(
+    () => renderedClips.find((c) => c.id === activeRenderedId) || renderedClips[0] || null,
+    [renderedClips, activeRenderedId]
+  );
+
+  const selectCandidate = (cand: ClipCandidate) => {
+    setSelectedCandidateId(cand.id);
+    setClipTitle(cand.title);
+    setStartSec(cand.startSec);
+    setEndSec(cand.endSec);
+    setLayout(cand.recommendedLayout);
+    setBrollPrompt(cand.brollPrompt);
+    setMonitorMode('source');
+    if (sourceVideoRef.current) {
+      sourceVideoRef.current.currentTime = cand.startSec;
     }
-    editBannerTimerRef.current = window.setTimeout(() => {
-      setEditBanner(null);
-    }, 6500);
+  };
+
+  const refreshWorkspace = async () => {
+    try {
+      const healthRes = await fetch('/api/health');
+      if (!(healthRes.headers.get('content-type') || '').includes('application/json')) {
+        setIsStaticHost(true);
+        return;
+      }
+      setIsStaticHost(false);
+      const health = await healthRes.json();
+      setGeminiStatus({
+        configured: Boolean(health.aiConfigured),
+        model: String(health.model || 'gemini-3.5-flash'),
+      });
+
+      const [podRes, clipRes, ytRes] = await Promise.all([
+        fetch('/api/podcasts'),
+        fetch('/api/clips'),
+        fetch('/api/youtube/oauth/status'),
+      ]);
+
+      const podData = await podRes.json();
+      if (podRes.ok && Array.isArray(podData.podcasts)) {
+        setPodcasts(podData.podcasts);
+        setAnalyses(podData.analyses || {});
+        if (podData.podcasts.length > 0 && !selectedPodcastName) {
+          const firstName = podData.podcasts[0].filename;
+          setSelectedPodcastName(firstName);
+          const cached = podData.analyses?.[firstName] as PodcastAnalysis | undefined;
+          if (cached?.candidates?.[0]) {
+            selectCandidate(cached.candidates[0]);
+          } else {
+            setEndSec(Math.min(45, Math.max(10, Math.floor(podData.podcasts[0].durationSec))));
+          }
+        }
+      }
+
+      const clipData = await clipRes.json();
+      if (clipRes.ok && Array.isArray(clipData.clips)) {
+        setRenderedClips(clipData.clips);
+        if (clipData.clips.length > 0 && !activeRenderedId) {
+          const topClip = clipData.clips[0] as RenderedShortRecord;
+          setActiveRenderedId(topClip.id);
+          setYtTitle(topClip.review.youtubeTitle);
+          setYtDesc(topClip.review.youtubeDescription);
+          setYtTags(topClip.review.youtubeTags.join(', '));
+          setSyntheticMedia(topClip.brollEngine !== 'none');
+        }
+      }
+
+      const ytData = await ytRes.json();
+      if (ytRes.ok && ytData.ok) {
+        setOauth({
+          configured: Boolean(ytData.configured),
+          connected: Boolean(ytData.connected),
+          channel: ytData.channel || null,
+        });
+      }
+    } catch {
+      setIsStaticHost(true);
+    }
+  };
+
+  useEffect(() => {
+    void refreshWorkspace();
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data?.type === 'youtube-oauth-connected') {
+        void refreshWorkspace();
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
   }, []);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SERIES_KEY, JSON.stringify(seriesList));
-    } catch {
-      // ignore
-    }
-  }, [seriesList]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_MCP_KEY, JSON.stringify(mcpConfig));
-    } catch {
-      // ignore
-    }
-  }, [mcpConfig]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_TOKENS_KEY, JSON.stringify(tokenStats));
-    } catch {
-      // ignore
-    }
-  }, [tokenStats]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_AGENTS_KEY, JSON.stringify(agents));
-    } catch {
-      // ignore
-    }
-  }, [agents]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_HOSTING_KEY, JSON.stringify(storageConfig));
-    } catch {
-      // ignore
-    }
-  }, [storageConfig]);
-
-  const activeSeries = useMemo(
-    () => seriesList.find((s) => s.id === activeSeriesId) || seriesList[0],
-    [seriesList, activeSeriesId]
-  );
-
-  const activePart: StoryPart =
-    activeSeries.parts[activePartIndex] || activeSeries.parts[0];
-
-  const isStoryMode = activeTab === 'story';
-  const isRawMode = activeTab === 'raw';
-
-  const commitStoryChange = useCallback(
-    (updater: (prev: StorySeries[]) => StorySeries[]) => {
-      setSeriesList((prev) => {
-        setStoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), prev]);
-        setStoryFuture([]);
-        return updater(prev);
-      });
-    },
-    []
-  );
-
-  const commitRawChange = useCallback(
-    (nextOrUpdater: RawVideoProject | ((prev: RawVideoProject) => RawVideoProject)) => {
-      setRawProject((prev) => {
-        const next =
-          typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
-        setRawPast((past) => [...past.slice(-(MAX_HISTORY - 1)), prev]);
-        setRawFuture([]);
-        return next;
-      });
-    },
-    []
-  );
-
-  const canUndo = isStoryMode ? storyPast.length > 0 : isRawMode ? rawPast.length > 0 : false;
-  const canRedo = isStoryMode ? storyFuture.length > 0 : isRawMode ? rawFuture.length > 0 : false;
-
-  const handleUndo = useCallback(() => {
-    if (activeTab === 'story' && storyPast.length > 0) {
-      const prev = storyPast[storyPast.length - 1];
-      setStoryPast((p) => p.slice(0, -1));
-      setStoryFuture((f) => [seriesList, ...f].slice(0, MAX_HISTORY));
-      setSeriesList(prev);
-      showEditBanner('Undid last story edit', false);
-    } else if (activeTab === 'raw' && rawPast.length > 0) {
-      const prev = rawPast[rawPast.length - 1];
-      setRawPast((p) => p.slice(0, -1));
-      setRawFuture((f) => [rawProject, ...f].slice(0, MAX_HISTORY));
-      setRawProject(prev);
-      showEditBanner('Undid last raw edit', false);
-    }
-  }, [activeTab, storyPast, seriesList, rawPast, rawProject, showEditBanner]);
-
-  const handleRedo = useCallback(() => {
-    if (activeTab === 'story' && storyFuture.length > 0) {
-      const next = storyFuture[0];
-      setStoryFuture((f) => f.slice(1));
-      setStoryPast((p) => [...p, seriesList].slice(-MAX_HISTORY));
-      setSeriesList(next);
-      showEditBanner('Redid story edit', false);
-    } else if (activeTab === 'raw' && rawFuture.length > 0) {
-      const next = rawFuture[0];
-      setRawFuture((f) => f.slice(1));
-      setRawPast((p) => [...p, rawProject].slice(-MAX_HISTORY));
-      setRawProject(next);
-      showEditBanner('Redid raw edit', false);
-    }
-  }, [activeTab, storyFuture, seriesList, rawFuture, rawProject, showEditBanner]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo]);
-
-  const handleTabChange = (nextTab: StudioTab) => {
-    setActiveTab(nextTab);
-    if (nextTab === 'story' || nextTab === 'raw') {
-      setLastEditorMode(nextTab);
-      setCurrentTime(nextTab === 'raw' ? rawProject.trimStart : 0);
-      setSelectedSceneIdx(0);
+  // Constrain source video preview playback to [startSec, endSec]
+  const handleSourceTimeUpdate = () => {
+    const vid = sourceVideoRef.current;
+    if (!vid) return;
+    if (vid.currentTime >= endSec) {
+      vid.pause();
+      vid.currentTime = startSec;
     }
   };
 
-  const updateActiveSeries = (updater: (series: StorySeries) => StorySeries) => {
-    commitStoryChange((prev) =>
-      prev.map((s) => (s.id === activeSeries.id ? updater(s) : s))
-    );
-  };
-
-  const updateActivePart = (updater: (part: StoryPart) => StoryPart) => {
-    updateActiveSeries((series) => ({
-      ...series,
-      parts: series.parts.map((p, idx) => (idx === activePartIndex ? updater(p) : p)),
-    }));
-  };
-
-  // Run IG Content Reviewer Agent on a specific part
-  const runReviewerForPart = useCallback(
-    async (part: StoryPart, series: StorySeries, forceLocal = false) => {
-      setIsReviewingReel(true);
-      setPipelineSteps((prev) =>
-        prev.map((s) =>
-          s.agentId === 'reviewer' ? { ...s, status: 'running', summary: 'Auditing YT fit...' } : s
-        )
-      );
-
-      const reviewerAgent = agents.find((a) => a.id === 'reviewer');
-      const useLocal = forceLocal || engineMode === 'local' || reviewerAgent?.provider === 'local';
-
-      if (useLocal) {
-        const report = reviewReelLocally(part, series);
-        setReelReview(report);
-        setPipelineSteps((prev) =>
-          prev.map((s) =>
-            s.agentId === 'reviewer'
-              ? { ...s, status: 'done', summary: `Score ${report.overallScore}/100`, tokensUsed: 0 }
-              : s
-          )
-        );
-        setIsReviewingReel(false);
-        return;
-      }
-
-      try {
-        const res = await fetch('/api/ai/review-reel', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: part.title,
-            hook: part.hook,
-            cliffhanger: part.cliffhanger,
-            caption: part.caption,
-            hashtags: part.hashtags,
-            scenesCount: part.scenes.length,
-            durationSec: getPartTotalDuration(part),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.review) {
-          const fallback = reviewReelLocally(part, series);
-          setReelReview(fallback);
-          setPipelineSteps((prev) =>
-            prev.map((s) =>
-              s.agentId === 'reviewer'
-                ? { ...s, status: 'done', summary: `Score ${fallback.overallScore}/100 (0t)`, tokensUsed: 0 }
-                : s
-            )
-          );
-        } else {
-          const used = Number(data?.usage?.totalTokens) || 0;
-          setReelReview(data.review);
-          setPipelineSteps((prev) =>
-            prev.map((s) =>
-              s.agentId === 'reviewer'
-                ? { ...s, status: 'done', summary: `Score ${data.review.overallScore}/100`, tokensUsed: used }
-                : s
-            )
-          );
-        }
-      } catch {
-        const fallback = reviewReelLocally(part, series);
-        setReelReview(fallback);
-        setPipelineSteps((prev) =>
-          prev.map((s) =>
-            s.agentId === 'reviewer'
-              ? { ...s, status: 'done', summary: `Score ${fallback.overallScore}/100 (0t)`, tokensUsed: 0 }
-              : s
-          )
-        );
-      } finally {
-        setIsReviewingReel(false);
-      }
-    },
-    [agents, engineMode]
-  );
-
-  // Multi-Agent Story Short Generator: Writer -> Code Editor -> YT Reviewer
-  const handleGenerateSeries = async (
-    prompt: string,
-    partsCount: number,
-    style: CartoonStyle,
-    forceLocal = false
-  ) => {
-    setStoryError(null);
-    const writerAgent = agents.find((a) => a.id === 'writer');
-    const useLocal = forceLocal || writerAgent?.provider === 'local';
-
-    setPipelineSteps([
-      { agentId: 'writer', agentName: 'Writer', status: 'running', summary: 'Writing multi-part script...', tokensUsed: 0 },
-      { agentId: 'editor', agentName: 'Code Editor', status: 'idle', summary: 'Waiting for script', tokensUsed: 0 },
-      { agentId: 'reviewer', agentName: 'YT Reviewer', status: 'idle', summary: 'Waiting for render', tokensUsed: 0 },
-    ]);
-
-    if (useLocal) {
-      const localSeries = generateLocalStorySeries(prompt, partsCount, style);
-      commitStoryChange((prev) => [localSeries, ...prev]);
-      setActiveSeriesId(localSeries.id);
-      setActivePartIndex(0);
-      setCurrentTime(0);
-      setSelectedSceneIdx(0);
-      setTokenStats((prev) => ({
-        ...prev,
-        localZeroTokenRuns: prev.localZeroTokenRuns + 1,
-        estimatedSavedTokens: prev.estimatedSavedTokens + partsCount * 1800,
-      }));
-      setPipelineSteps([
-        { agentId: 'writer', agentName: 'Writer', status: 'done', summary: `${partsCount}-part script ready`, tokensUsed: 0 },
-        { agentId: 'editor', agentName: 'Code Editor', status: 'done', summary: '9:16 scenes built in code', tokensUsed: 0 },
-        { agentId: 'reviewer', agentName: 'YT Reviewer', status: 'running', summary: 'Auditing...', tokensUsed: 0 },
-      ]);
-      void runReviewerForPart(localSeries.parts[0], localSeries, true);
-      showEditBanner(
-        `Agent team built "${localSeries.title}" (${partsCount} cartoon parts) at 0 tokens`
-      );
+  const handlePlaySourceSpan = () => {
+    setMonitorMode('source');
+    if (selectedPodcast?.sourceType === 'youtube-link') {
+      setYtEmbedNonce((n) => n + 1);
       return;
     }
+    const vid = sourceVideoRef.current;
+    if (!vid) return;
+    vid.currentTime = startSec;
+    void vid.play();
+  };
 
-    setIsGeneratingStory(true);
+  const updateStep = (id: AgentStepState['id'], patch: Partial<AgentStepState>) => {
+    setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSource(true);
+    setErrorBanner('');
     try {
-      const res = await fetch('/api/ai/plan-story', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, partsCount, style }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPipelineSteps((prev) =>
-          prev.map((s) =>
-            s.agentId === 'writer' ? { ...s, status: 'error', summary: 'Quota/API error' } : s
-          )
-        );
-        setStoryError({
-          message:
-            data.error ||
-            'AI token limit or API error reached. Switch to the 0-Token Local Generator so your workflow never stops.',
-          canFallbackLocal: true,
-        });
-        return;
-      }
-
-      const used = Number(data?.usage?.totalTokens) || 0;
-      const aiSeries = hydrateAiStorySeries(data.plan, prompt, style, used);
-      commitStoryChange((prev) => [aiSeries, ...prev]);
-      setActiveSeriesId(aiSeries.id);
-      setActivePartIndex(0);
-      setCurrentTime(0);
-      setSelectedSceneIdx(0);
-      setTokenStats((prev) => ({
-        ...prev,
-        sessionPromptTokens: prev.sessionPromptTokens + (Number(data?.usage?.promptTokens) || 0),
-        sessionOutputTokens: prev.sessionOutputTokens + (Number(data?.usage?.outputTokens) || 0),
-        callsCount: prev.callsCount + 1,
-        estimatedSavedTokens: prev.estimatedSavedTokens + partsCount * 1400,
-      }));
-      setPipelineSteps([
-        { agentId: 'writer', agentName: 'Writer', status: 'done', summary: `${partsCount}-part script ready`, tokensUsed: used },
-        { agentId: 'editor', agentName: 'Code Editor', status: 'done', summary: '9:16 scenes built in code', tokensUsed: 0 },
-        { agentId: 'reviewer', agentName: 'YT Reviewer', status: 'running', summary: 'Auditing...', tokensUsed: 0 },
-      ]);
-      void runReviewerForPart(aiSeries.parts[0], aiSeries, false);
-      showEditBanner(`Agent team built "${aiSeries.title}" (${partsCount} parts · ${used} tokens)`);
-    } catch {
-      setStoryError({
-        message:
-          'Could not reach the AI server. Run the 0-Token Local Generator below to keep building offline.',
-        canFallbackLocal: true,
-      });
-    } finally {
-      setIsGeneratingStory(false);
-    }
-  };
-
-  const handleApplyReviewerFixes = () => {
-    updateActiveSeries((series) => ({
-      ...series,
-      subtitleStyle: {
-        ...series.subtitleStyle,
-        position: 'center',
-        boxStyle: 'highlight-word',
-      },
-      parts: series.parts.map((p, idx) =>
-        idx === activePartIndex
-          ? {
-              ...p,
-              overlays: p.overlays.map((ov) => ({
-                ...ov,
-                y: Math.min(72, Math.max(14, ov.y)),
-              })),
-              hashtags:
-                p.hashtags.length >= 3
-                  ? p.hashtags
-                  : [...p.hashtags, '#CartoonReels', '#AnimatedStory', '#ReelsDaily'].slice(0, 5),
-            }
-          : p
-      ),
-    }));
-    const updatedPart = {
-      ...activePart,
-      overlays: activePart.overlays.map((ov) => ({
-        ...ov,
-        y: Math.min(72, Math.max(14, ov.y)),
-      })),
-    };
-    const newReport = reviewReelLocally(updatedPart, {
-      ...activeSeries,
-      subtitleStyle: { ...activeSeries.subtitleStyle, position: 'center', boxStyle: 'highlight-word' },
-    });
-    setReelReview(newReport);
-    showEditBanner(`Applied YT Reviewer fixes — score updated to ${newReport.overallScore}/100`);
-  };
-
-  const handleAddNextPart = (twist?: string) => {
-    const nextNum = activeSeries.parts.length + 1;
-    const prevPart = activeSeries.parts[activeSeries.parts.length - 1];
-    const baseScene = prevPart.scenes[prevPart.scenes.length - 1];
-    const cleanTwist = twist?.trim();
-
-    const newScenes: CartoonScene[] = [
-      {
-        ...baseScene,
-        id: `ext-p${nextNum}-s1-${Date.now()}`,
-        camera: 'zoom-in',
-        mood: 'determined',
-        action: 'walk',
-        narration: cleanTwist
-          ? `Part ${nextNum}: ${cleanTwist}.`
-          : `Continuing directly after Part ${nextNum - 1}.`,
-        headline: `PART ${nextNum} · ${cleanTwist ? 'TWIST' : 'CONTINUATION'}`,
-      },
-      {
-        ...baseScene,
-        id: `ext-p${nextNum}-s2-${Date.now()}`,
-        backdrop: baseScene.backdrop === 'rooftop-sunset' ? 'tokyo-rain' : 'rooftop-sunset',
-        camera: 'pan-right',
-        mood: 'surprised',
-        action: 'think',
-        weather: 'sparkles',
-        narration: cleanTwist
-          ? `${activeSeries.characterName} reacts fast: ${cleanTwist}.`
-          : `${activeSeries.characterName} uncovered a new twist in the silence.`,
-        headline: undefined,
-      },
-      {
-        ...baseScene,
-        id: `ext-p${nextNum}-s3-${Date.now()}`,
-        camera: 'dramatic-push',
-        mood: 'happy',
-        action: 'celebrate',
-        weather: 'fireflies',
-        narration: `The next chapter begins right here. Save for Part ${nextNum + 1}.`,
-        headline: undefined,
-      },
-    ];
-
-    const newPart: StoryPart = {
-      id: `part-ext-${nextNum}-${Date.now()}`,
-      partNumber: nextNum,
-      title: cleanTwist ? `Chapter ${nextNum}: ${cleanTwist.slice(0, 28)}` : `Chapter ${nextNum}`,
-      hook: newScenes[0].narration,
-      cliffhanger: newScenes[2].narration,
-      caption: `Part ${nextNum} of "${activeSeries.title}". Built locally at 0 tokens.`,
-      hashtags: ['#CartoonReels', '#AnimatedSeries', `#Part${nextNum}`],
-      scenes: newScenes,
-      subtitles: newScenes.map((sc, i) => ({
-        id: `ext-sub-${nextNum}-${i}-${Date.now()}`,
-        start: i * 4 + 0.2,
-        end: (i + 1) * 4 - 0.2,
-        text: sc.narration,
-      })),
-      overlays: [
+      const res = await fetch(
+        `/api/podcasts/upload?filename=${encodeURIComponent(file.name)}`,
         {
-          id: `ext-ov-${nextNum}-${Date.now()}`,
-          text: `PART ${nextNum}`,
-          x: 50,
-          y: 14,
-          fontSize: 22,
-          fontFamily: '"Bebas Neue", sans-serif',
-          color: baseScene.palette[2],
-          start: 0,
-          end: 3.2,
-          uppercase: true,
-        },
-      ],
-    };
-
-    updateActiveSeries((series) => ({
-      ...series,
-      parts: [...series.parts, newPart],
-    }));
-    setActivePartIndex(activeSeries.parts.length);
-    setCurrentTime(0);
-    setSelectedSceneIdx(0);
-    setTokenStats((prev) => ({
-      ...prev,
-      localZeroTokenRuns: prev.localZeroTokenRuns + 1,
-    }));
-    showEditBanner(`Added Part ${nextNum} to "${activeSeries.title}" (0 tokens)`);
-  };
-
-  const handleDuplicateSeries = (seriesId: string, partIdx: number) => {
-    const source = seriesList.find((s) => s.id === seriesId);
-    if (!source) return;
-    const cloned: StorySeries = JSON.parse(JSON.stringify(source));
-    cloned.id = `remix-${Date.now()}`;
-    cloned.title = `${source.title} (Remix)`;
-    cloned.createdAt = new Date().toISOString();
-    commitStoryChange((prev) => [cloned, ...prev]);
-    setActiveSeriesId(cloned.id);
-    setActivePartIndex(partIdx);
-    setCurrentTime(0);
-    setSelectedSceneIdx(0);
-    handleTabChange('story');
-    showEditBanner(`Created remix copy of "${source.title}"`);
-  };
-
-  const handleUploadRawVideo = (file: File) => {
-    const objectUrl = URL.createObjectURL(file);
-    const probe = document.createElement('video');
-    probe.preload = 'metadata';
-    probe.src = objectUrl;
-    probe.onloadedmetadata = () => {
-      const dur = Number.isFinite(probe.duration) && probe.duration > 0.5 ? probe.duration : 12;
-      const rounded = Number(dur.toFixed(1));
-      commitRawChange((prev) => ({
-        ...prev,
-        title: file.name.replace(/\.[^/.]+$/, ''),
-        videoUrl: objectUrl,
-        videoName: file.name,
-        isSampleClip: false,
-        duration: rounded,
-        trimStart: 0,
-        trimEnd: rounded,
-        appliedCommands: [`Imported raw clip "${file.name}" (${rounded}s)`, ...prev.appliedCommands],
-      }));
-      setCurrentTime(0);
-      showEditBanner(`Loaded raw video "${file.name}" (${rounded}s)`);
-    };
-  };
-
-  const handleRunRawEditPrompt = async (instruction: string, forceLocal = false) => {
-    setRawError(null);
-    const rawAgent = agents.find((a) => a.id === 'raw-stylist');
-    const useLocal = forceLocal || rawAgent?.provider === 'local';
-
-    if (useLocal) {
-      const { updated, summary } = parseLocalRawEditCommand(instruction, rawProject);
-      commitRawChange(updated);
-      setCurrentTime(updated.trimStart);
-      setTokenStats((prev) => ({
-        ...prev,
-        localZeroTokenRuns: prev.localZeroTokenRuns + 1,
-        estimatedSavedTokens: prev.estimatedSavedTokens + 450,
-      }));
-      showEditBanner(`Raw Agent (0 tokens): ${summary}`);
-      return;
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'Podcast upload failed');
+      } else {
+        await refreshWorkspace();
+        setSelectedPodcastName(data.podcast.filename);
+        setStartSec(0);
+        setEndSec(Math.min(45, Math.max(10, Math.floor(data.podcast.durationSec))));
+      }
+    } catch {
+      setErrorBanner('Network error uploading podcast file');
+    } finally {
+      setUploadingSource(false);
+      e.target.value = '';
     }
+  };
 
-    setIsProcessingRaw(true);
+  const handleImportYouTube = async () => {
+    if (!ytImportUrl.trim()) return;
+    setImportingYt(true);
+    setErrorBanner('');
     try {
-      const res = await fetch('/api/ai/edit-raw', {
+      const res = await fetch('/api/podcasts/import-youtube', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instruction, duration: rawProject.duration }),
+        body: JSON.stringify({ url: ytImportUrl.trim() }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setRawError({
-          message:
-            data.error ||
-            'AI edit limit reached. Use the 0-Token Local Parser below to apply edits offline.',
-          canFallbackLocal: true,
-        });
-        return;
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'YouTube import failed');
+      } else {
+        setYtImportUrl('');
+        await refreshWorkspace();
+        setSelectedPodcastName(data.podcast.filename);
+        setStartSec(0);
+        setEndSec(Math.min(45, Math.max(10, Math.floor(data.podcast.durationSec))));
       }
-
-      const { updated, summary } = applyAiRawEditPatch(data.patch, rawProject);
-      commitRawChange(updated);
-      setCurrentTime(updated.trimStart);
-      setTokenStats((prev) => ({
-        ...prev,
-        sessionPromptTokens: prev.sessionPromptTokens + (Number(data?.usage?.promptTokens) || 0),
-        sessionOutputTokens: prev.sessionOutputTokens + (Number(data?.usage?.outputTokens) || 0),
-        callsCount: prev.callsCount + 1,
-      }));
-      showEditBanner(`Raw Agent applied: ${summary}`);
     } catch {
-      setRawError({
-        message: 'Could not connect to AI edit route. Switch to 0-Token Local Parser.',
-        canFallbackLocal: true,
-      });
+      setErrorBanner('Network error importing YouTube podcast');
     } finally {
-      setIsProcessingRaw(false);
+      setImportingYt(false);
     }
   };
 
-  const handleMatchReferenceStyle = (presetId: string, referenceNotes: string) => {
-    const { updated, summary } = applyReferenceStyleToRaw(presetId, referenceNotes, rawProject);
-    commitRawChange(updated);
-    setCurrentTime(updated.trimStart);
-    setTokenStats((prev) => ({
-      ...prev,
-      localZeroTokenRuns: prev.localZeroTokenRuns + 1,
-    }));
-    showEditBanner(`Matched YouTube reference style (0t): ${summary}`);
-  };
-
-  const handleExportClick = () => {
-    if (activeTab !== 'story' && activeTab !== 'raw') {
-      setActiveTab(lastEditorMode);
+  const handleScoutPodcast = async (forceRefresh = false) => {
+    if (!selectedPodcastName) return;
+    setScouting(true);
+    setErrorBanner('');
+    updateStep('scout', { status: 'running', detail: 'Listening to audio' });
+    try {
+      const res = await fetch('/api/podcasts/scout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: selectedPodcastName,
+          focusPrompt,
+          forceRefresh,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        updateStep('scout', { status: 'error', detail: 'Failed' });
+        setErrorBanner(data.error || 'Gemini Scout failed');
+      } else {
+        const analysis = data.analysis as PodcastAnalysis;
+        setAnalyses((prev) => ({ ...prev, [selectedPodcastName]: analysis }));
+        updateStep('scout', {
+          status: 'done',
+          detail: `${analysis.candidates.length} clips`,
+        });
+        if (analysis.candidates[0]) {
+          selectCandidate(analysis.candidates[0]);
+        }
+      }
+    } catch {
+      updateStep('scout', { status: 'error', detail: 'Unreachable' });
+      setErrorBanner('Could not reach Gemini Scout endpoint');
+    } finally {
+      setScouting(false);
     }
-    setExportState((prev) => (prev.exporting ? prev : { exporting: false, progress: 0, message: '' }));
-    setExportModalOpen(true);
   };
 
-  const inspectorSubtitles: SubtitleCue[] = isStoryMode ? activePart.subtitles : rawProject.subtitles;
-  const inspectorOverlays: TextOverlay[] = isStoryMode ? activePart.overlays : rawProject.overlays;
-  const inspectorSubtitleStyle: SubtitleStyle = isStoryMode
-    ? activeSeries.subtitleStyle
-    : rawProject.subtitleStyle;
-  const inspectorColorGrade: ColorGrade = isStoryMode
-    ? activeSeries.colorGrade
-    : rawProject.colorGrade;
-  const inspectorAudioMix: AudioMix = isStoryMode ? activeSeries.audioMix : rawProject.audioMix;
-  const inspectorDuration = isStoryMode ? getPartTotalDuration(activePart) : rawProject.duration;
+  const handleRenderShort = async () => {
+    if (!selectedPodcastName) return;
+    setRendering(true);
+    setErrorBanner('');
+    setPublishResult('');
+    updateStep('captions', {
+      status: burnCaptions ? 'running' : 'done',
+      detail: burnCaptions ? 'Timing words' : 'Off',
+    });
+    updateStep('broll', {
+      status: includeBroll ? 'running' : 'idle',
+      detail: includeBroll ? 'Generating visual' : 'Skipped',
+    });
+    updateStep('render-qa', { status: 'running', detail: 'Cutting 9:16 + QA' });
 
-  const totalSessionTokens = tokenStats.sessionPromptTokens + tokenStats.sessionOutputTokens;
-  const activeReelTitle =
-    lastEditorMode === 'raw'
-      ? rawProject.title
-      : `${activeSeries.title} — Part ${activePart.partNumber}: ${activePart.title}`;
-  const activeReelCaption = lastEditorMode === 'raw' ? rawProject.caption : activePart.caption;
-  const activeReelHashtags = lastEditorMode === 'raw' ? rawProject.hashtags : activePart.hashtags;
+    try {
+      const res = await fetch('/api/clips/render', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceFilename: selectedPodcastName,
+          title: clipTitle,
+          startSec,
+          endSec,
+          layout,
+          captionLanguage,
+          captionTheme,
+          burnCaptions,
+          includeBroll,
+          brollPrompt,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        updateStep('captions', { status: 'error', detail: 'Stopped' });
+        updateStep('broll', { status: 'error', detail: 'Stopped' });
+        updateStep('render-qa', { status: 'error', detail: 'Failed' });
+        setErrorBanner(data.error || 'Clip rendering failed');
+      } else {
+        const rec = data.record as RenderedShortRecord;
+        updateStep('captions', { status: 'done', detail: `${rec.cues.length} cues` });
+        updateStep('broll', {
+          status: includeBroll ? 'done' : 'idle',
+          detail: rec.brollEngine === 'gemini-veo'
+            ? 'Veo video'
+            : rec.brollEngine === 'gemini-image-motion'
+              ? 'Gemini visual'
+              : 'Off',
+        });
+        updateStep('render-qa', {
+          status: 'done',
+          detail: `QA ${rec.review.overallScore}/100`,
+        });
 
-  const stagedPublicUrl = useMemo(() => {
-    if (!exportState.stagedLocalPath) return '';
-    const base = storageConfig.tunnelBaseUrl.trim().replace(/\/$/, '');
-    return base ? `${base}${exportState.stagedLocalPath}` : '';
-  }, [exportState.stagedLocalPath, storageConfig.tunnelBaseUrl]);
+        setRenderedClips((prev) => [rec, ...prev]);
+        setActiveRenderedId(rec.id);
+        setMonitorMode('rendered');
+        setYtTitle(rec.review.youtubeTitle);
+        setYtDesc(rec.review.youtubeDescription);
+        setYtTags(rec.review.youtubeTags.join(', '));
+        setSyntheticMedia(rec.brollEngine !== 'none');
+      }
+    } catch {
+      updateStep('render-qa', { status: 'error', detail: 'Network error' });
+      setErrorBanner('Network error calling /api/clips/render');
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const handleDeleteClip = async (id: string) => {
+    await fetch(`/api/clips/${id}`, { method: 'DELETE' });
+    setRenderedClips((prev) => prev.filter((c) => c.id !== id));
+    if (activeRenderedId === id) {
+      setActiveRenderedId('');
+    }
+  };
+
+  const handlePublishToYouTube = async () => {
+    if (!activeRendered) return;
+    setPublishingYt(true);
+    setPublishResult('');
+    setErrorBanner('');
+    try {
+      const res = await fetch('/api/youtube/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: activeRendered.mp4Filename,
+          title: ytTitle.trim().slice(0, 100) || activeRendered.review.youtubeTitle,
+          description: ytDesc.trim(),
+          tags: ytTags
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+          privacyStatus: ytPrivacy,
+          selfDeclaredMadeForKids: false,
+          containsSyntheticMedia: syntheticMedia,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(data.error || 'YouTube upload failed');
+      } else {
+        setPublishResult(`${data.uploaded.url} (${data.uploaded.privacyStatus})`);
+      }
+    } catch {
+      setErrorBanner('Network error uploading to YouTube');
+    } finally {
+      setPublishingYt(false);
+    }
+  };
+
+  const clipDuration = Math.max(1, Number((endSec - startSec).toFixed(1)));
+  const totalPodDur = Math.max(1, selectedPodcast?.durationSec || 60);
 
   return (
-    <div className="min-h-screen lg:h-screen w-screen flex flex-col bg-[#0c0d10] text-zinc-100 lg:overflow-hidden">
-      {/* Quiet 3-Zone Top Bar */}
-      <header className="h-14 shrink-0 border-b border-white/[0.07] bg-[#111318] px-4 lg:px-6 flex items-center justify-between gap-4 lg:gap-8">
-        <button
-          type="button"
-          onClick={() => handleTabChange('story')}
-          className="text-sm font-medium tracking-tight text-zinc-100 whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2"
-        >
-          <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-          CutCraft Studio
-        </button>
+    <div className="min-h-screen xl:h-screen w-screen flex flex-col bg-[#141415] text-[#ededed] xl:overflow-hidden">
+      {/* Single-Page Broadcast Header (56px, #0f0f10) */}
+      <header className="h-14 shrink-0 bg-[#0f0f10] border-b border-white/[0.08] px-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="w-2 h-2 rounded-full bg-amber-500" />
+          <span className="text-[15px] font-medium tracking-tight text-[#ededed]">CutCraft</span>
+          <span className="hidden sm:inline text-xs text-[#85858b]">
+            Podcast to Shorts · Gemini multi-agent
+          </span>
+        </div>
 
-        <nav className="flex items-center gap-5 lg:gap-6 text-xs md:text-[13px] font-medium overflow-x-auto">
-          {(
-            [
-              { id: 'story', label: 'Story Shorts' },
-              { id: 'raw', label: 'Raw Editor' },
-              { id: 'feed', label: 'Shorts Feed' },
-              { id: 'trends', label: 'Content Queue' },
-              { id: 'mcp', label: 'YouTube' },
-              { id: 'settings', label: 'Agents & Settings' },
-            ] as { id: StudioTab; label: string }[]
-          ).map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleTabChange(item.id)}
-                className={`h-14 border-b transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'border-zinc-100 text-zinc-100'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
+        {/* 4-Agent Live Telemetry Strip */}
+        <div className="hidden lg:flex items-center gap-2">
+          {steps.map((step) => (
+            <div
+              key={step.id}
+              title={step.role}
+              className={`h-8 px-2.5 rounded-lg border text-xs flex items-center gap-2 ${
+                step.status === 'running'
+                  ? 'bg-[#232325] border-amber-500/50 text-[#ededed]'
+                  : step.status === 'done'
+                    ? 'bg-[#19191b] border-white/[0.08] text-[#ededed]'
+                    : step.status === 'error'
+                      ? 'bg-[#19191b] border-[#e5484d]/50 text-[#e5484d]'
+                      : 'bg-transparent border-white/[0.06] text-[#85858b]'
+              }`}
+            >
+              {step.status === 'running' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" strokeWidth={1.5} />
+              ) : step.status === 'done' ? (
+                <Check className="w-3.5 h-3.5 text-[#4cc38a]" strokeWidth={1.5} />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#85858b]" />
+              )}
+              <span className="font-medium">{step.name}</span>
+              <span className="text-[#85858b] font-mono-tabular">{step.detail}</span>
+            </div>
+          ))}
+        </div>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-mono-tabular text-[#85858b]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                geminiStatus.configured ? 'bg-[#4cc38a]' : 'bg-[#e5484d]'
+              }`}
+            />
+            {geminiStatus.model}
+          </span>
+
           <button
             type="button"
-            disabled={exportState.exporting}
-            onClick={handleExportClick}
-            className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-zinc-100 text-zinc-950 hover:bg-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setChannelDrawerOpen(true)}
+            className="h-9 px-3.5 rounded-lg bg-[#232325] border border-white/[0.08] hover:border-white/[0.16] text-xs font-medium text-[#ededed] transition-colors cursor-pointer inline-flex items-center gap-2"
           >
-            {exportState.exporting ? `Exporting ${exportState.progress}%` : 'Export Short'}
+            <Youtube className="w-4 h-4 text-[#a1a1a6]" strokeWidth={1.5} />
+            <span className="truncate max-w-[160px]">
+              {oauth.connected ? oauth.channel?.title || 'YouTube' : 'YouTube channel'}
+            </span>
           </button>
         </div>
       </header>
 
-      {/* Quiet Context Strip */}
-      <div className="shrink-0 border-b border-white/[0.06] bg-[#0c0d10] px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-zinc-200 font-medium truncate max-w-[260px] sm:max-w-md">
-            {activeTab === 'raw'
-              ? rawProject.title
-              : `${activeSeries.title} — Part ${activePart.partNumber}: ${activePart.title}`}
+      {/* Static host or error notice */}
+      {isStaticHost && (
+        <div className="px-5 py-2.5 bg-[#19191b] border-b border-white/[0.08] flex items-center justify-between gap-3 text-xs text-[#a1a1a6]">
+          <span>
+            Cloudflare hosts the static UI preview. Open{' '}
+            <code className="font-mono-tabular text-[#ededed]">http://127.0.0.1:3000</code> locally to run Gemini audio scouting, FFmpeg 9:16 clipping, and YouTube uploads.
           </span>
-
-          {(isStoryMode || isRawMode) && (
-            <div className="flex items-center gap-1 border-l border-white/[0.08] pl-2.5">
-              <button
-                type="button"
-                disabled={!canUndo}
-                onClick={handleUndo}
-                title="Undo (Ctrl+Z)"
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.07] text-[11px] text-zinc-300 hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-default"
-              >
-                <Undo2 className="w-3 h-3" /> Undo
-              </button>
-              <button
-                type="button"
-                disabled={!canRedo}
-                onClick={handleRedo}
-                title="Redo (Ctrl+Y)"
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.07] text-[11px] text-zinc-300 hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-default"
-              >
-                <Redo2 className="w-3 h-3" /> Redo
-              </button>
-            </div>
-          )}
-
-          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-zinc-500">
-            <span>{tokenStats.localZeroTokenRuns} local</span>
-            <span>·</span>
-            <span>{totalSessionTokens.toLocaleString()} AI tokens</span>
-          </span>
+          <a
+            href="http://127.0.0.1:3000"
+            className="h-7 px-3 rounded-md bg-[#ededed] text-[#141415] font-medium inline-flex items-center gap-1.5 shrink-0"
+          >
+            Open local studio <ExternalLink className="w-3 h-3" strokeWidth={1.5} />
+          </a>
         </div>
-
-        {editBanner && (
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/35 text-amber-200 text-[11px]">
-            <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="truncate max-w-[320px]">{editBanner.message}</span>
-            {editBanner.canUndo && canUndo && (
-              <button
-                type="button"
-                onClick={handleUndo}
-                className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 font-semibold cursor-pointer"
-              >
-                Undo
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setEditBanner(null)}
-              className="text-amber-300/70 hover:text-amber-100 cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Multi-Agent Pipeline & Caption Approval Bar (Story Reels Tab) */}
-      {activeTab === 'story' && (
-        <AgentPipelineBar
-          steps={pipelineSteps}
-          review={reelReview}
-          isReviewing={isReviewingReel}
-          activePart={activePart}
-          onRunReview={() => void runReviewerForPart(activePart, activeSeries)}
-          onApplyFixes={handleApplyReviewerFixes}
-          onUpdatePartMeta={(patch) => updateActivePart((p) => ({ ...p, ...patch }))}
-        />
       )}
 
-      {/* Main Workspace Area */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
-        {(activeTab === 'story' || activeTab === 'raw') && (
-          <>
-            {activeTab === 'story' ? (
-              <StoryDirectorPanel
-                seriesList={seriesList}
-                activeSeries={activeSeries}
-                activePartIndex={activePartIndex}
-                engineMode={engineMode}
-                onEngineModeChange={setEngineMode}
-                onSelectSeries={(id) => {
-                  setActiveSeriesId(id);
-                  setActivePartIndex(0);
-                  setCurrentTime(0);
-                  setSelectedSceneIdx(0);
-                }}
-                onSelectPart={(idx) => {
-                  setActivePartIndex(idx);
-                  setCurrentTime(0);
-                  setSelectedSceneIdx(0);
-                }}
-                onGenerateSeries={handleGenerateSeries}
-                onAddNextPart={handleAddNextPart}
-                isGenerating={isGeneratingStory}
-                errorState={storyError}
-                onClearError={() => setStoryError(null)}
+      {errorBanner && (
+        <div className="px-5 py-2 bg-[#e5484d]/10 border-b border-[#e5484d]/30 text-xs text-[#ededed] flex items-center justify-between">
+          <span>{errorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner('')}
+            className="text-[#a1a1a6] hover:text-[#ededed] cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Unified 3-Zone Workspace — Everything on One Page */}
+      <main className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12">
+        {/* LEFT RAIL: Source Podcast & Gemini Scout Candidates */}
+        <section className="xl:col-span-3 bg-[#0f0f10] border-b xl:border-b-0 xl:border-r border-white/[0.08] flex flex-col min-h-0">
+          <div className="p-4 border-b border-white/[0.08] space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-medium text-[#ededed]">1. Source podcast</h2>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*,audio/*"
+                onChange={(e) => void handleUploadFile(e)}
+                className="hidden"
               />
+              <button
+                type="button"
+                disabled={uploadingSource || isStaticHost}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 px-2.5 rounded-lg bg-[#232325] border border-white/[0.08] hover:border-white/[0.16] text-xs text-[#ededed] disabled:opacity-40 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {uploadingSource ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <FolderUp className="w-3.5 h-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                )}
+                {uploadingSource ? 'Uploading...' : 'Upload file'}
+              </button>
+            </div>
+
+            {/* YouTube URL Import */}
+            <div className="flex gap-2">
+              <input
+                type="url"
+                value={ytImportUrl}
+                onChange={(e) => setYtImportUrl(e.target.value)}
+                placeholder="Paste YouTube podcast URL"
+                className="flex-1 h-9 rounded-lg bg-[#19191b] border border-white/[0.08] px-3 text-xs text-[#ededed] placeholder:text-[#85858b] focus:outline-none focus:border-white/[0.22]"
+              />
+              <button
+                type="button"
+                disabled={importingYt || !ytImportUrl.trim() || isStaticHost}
+                onClick={() => void handleImportYouTube()}
+                className="h-9 px-3 rounded-lg bg-[#232325] border border-white/[0.08] hover:border-white/[0.16] text-xs font-medium text-[#ededed] disabled:opacity-40 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+              >
+                {importingYt ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                )}
+                {importingYt ? 'Importing...' : 'Import'}
+              </button>
+            </div>
+
+            {/* Episode Selector */}
+            {podcasts.length > 0 ? (
+              <div className="space-y-1.5">
+                <select
+                  value={selectedPodcastName}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    setSelectedPodcastName(name);
+                    const cached = analyses[name];
+                    if (cached?.candidates?.[0]) {
+                      selectCandidate(cached.candidates[0]);
+                    } else {
+                      const pod = podcasts.find((p) => p.filename === name);
+                      setStartSec(0);
+                      setEndSec(Math.min(45, Math.max(10, Math.floor(pod?.durationSec || 35))));
+                    }
+                  }}
+                  className="w-full h-9 rounded-lg bg-[#19191b] border border-white/[0.08] px-2.5 text-xs text-[#ededed] focus:outline-none focus:border-white/[0.22]"
+                >
+                  {podcasts.map((p) => (
+                    <option key={p.filename} value={p.filename}>
+                      {(p.displayTitle || p.filename).slice(0, 52)} ({formatTimecode(p.durationSec)} · {formatSizeMb(p.sizeBytes)})
+                    </option>
+                  ))}
+                </select>
+                {selectedPodcast && (
+                  <div className="text-xs font-mono-tabular text-[#85858b] flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {selectedPodcast.sourceType === 'youtube-link'
+                        ? `YT link · ${formatTimecode(selectedPodcast.durationSec)}${selectedPodcast.hasTranscript ? ' · captions ready' : ''}`
+                        : `${selectedPodcast.width}×${selectedPodcast.height} · ${formatTimecode(selectedPodcast.durationSec)}`}
+                    </span>
+                    <span className="shrink-0">
+                      {activeAnalysis
+                        ? `${activeAnalysis.detectedLanguage} · ${activeAnalysis.speakersCount} spk`
+                        : 'Not scouted'}
+                    </span>
+                  </div>
+                )}
+              </div>
             ) : (
-              <RawEditorPanel
-                project={rawProject}
-                engineMode={engineMode}
-                onEngineModeChange={setEngineMode}
-                onUploadVideo={handleUploadRawVideo}
-                onResetSample={() => {
-                  commitRawChange(DEFAULT_RAW_PROJECT);
-                  setCurrentTime(0);
-                  showEditBanner('Reset raw clip to Golden Hour sample');
-                }}
-                onUpdateProject={commitRawChange}
-                onRunEditPrompt={handleRunRawEditPrompt}
-                onMatchReferenceStyle={handleMatchReferenceStyle}
-                isProcessing={isProcessingRaw}
-                errorState={rawError}
-                onClearError={() => setRawError(null)}
-              />
+              <p className="text-xs text-[#85858b]">
+                Upload a long-form podcast video or import a YouTube link to begin.
+              </p>
             )}
 
-            <section className="flex-1 min-w-0 min-h-[560px] lg:min-h-0">
-              <VideoMonitor
-                mode={activeTab}
-                storyPart={activePart}
-                cartoonStyle={activeSeries.style}
-                rawProject={rawProject}
-                subtitleStyle={inspectorSubtitleStyle}
-                colorGrade={inspectorColorGrade}
-                audioMix={inspectorAudioMix}
-                currentTime={currentTime}
-                onTimeChange={setCurrentTime}
-                selectedSceneIdx={selectedSceneIdx}
-                onSelectScene={setSelectedSceneIdx}
-                selectedSubtitleId={selectedSubtitleId}
-                onSelectSubtitle={setSelectedSubtitleId}
-                onMoveOverlay={(id, x, y) => {
-                  if (isStoryMode) {
-                    updateActivePart((p) => ({
-                      ...p,
-                      overlays: p.overlays.map((ov) => (ov.id === id ? { ...ov, x, y } : ov)),
-                    }));
-                  } else {
-                    setRawProject((prev) => ({
-                      ...prev,
-                      overlays: prev.overlays.map((ov) => (ov.id === id ? { ...ov, x, y } : ov)),
-                    }));
-                  }
-                }}
-                onTrimChange={(trimStart, trimEnd) => {
-                  setRawProject((prev) => ({ ...prev, trimStart, trimEnd }));
-                }}
-                exportRequest={exportRequest}
-                cancelExportSignal={cancelExportSignal}
-                onExportStateChange={setExportState}
-              />
-            </section>
-
-            <StudioInspector
-              mode={activeTab}
-              subtitles={inspectorSubtitles}
-              overlays={inspectorOverlays}
-              subtitleStyle={inspectorSubtitleStyle}
-              colorGrade={inspectorColorGrade}
-              audioMix={inspectorAudioMix}
-              selectedSubtitleId={selectedSubtitleId}
-              onSelectSubtitle={setSelectedSubtitleId}
-              onUpdateSubtitles={(next) => {
-                if (isStoryMode) {
-                  updateActivePart((p) => ({ ...p, subtitles: next }));
-                } else {
-                  commitRawChange((prev) => ({ ...prev, subtitles: next }));
-                }
-              }}
-              onUpdateOverlays={(next) => {
-                if (isStoryMode) {
-                  updateActivePart((p) => ({ ...p, overlays: next }));
-                } else {
-                  commitRawChange((prev) => ({ ...prev, overlays: next }));
-                }
-              }}
-              onUpdateSubtitleStyle={(patch) => {
-                if (isStoryMode) {
-                  updateActiveSeries((s) => ({
-                    ...s,
-                    subtitleStyle: { ...s.subtitleStyle, ...patch },
-                  }));
-                } else {
-                  commitRawChange((prev) => ({
-                    ...prev,
-                    subtitleStyle: { ...prev.subtitleStyle, ...patch },
-                  }));
-                }
-              }}
-              onUpdateColorGrade={(patch) => {
-                if (isStoryMode) {
-                  updateActiveSeries((s) => ({
-                    ...s,
-                    colorGrade: { ...s.colorGrade, ...patch },
-                  }));
-                } else {
-                  commitRawChange((prev) => ({
-                    ...prev,
-                    colorGrade: { ...prev.colorGrade, ...patch },
-                  }));
-                }
-              }}
-              onUpdateAudioMix={(patch) => {
-                if (isStoryMode) {
-                  updateActiveSeries((s) => ({
-                    ...s,
-                    audioMix: { ...s.audioMix, ...patch },
-                  }));
-                } else {
-                  commitRawChange((prev) => ({
-                    ...prev,
-                    audioMix: { ...prev.audioMix, ...patch },
-                  }));
-                }
-              }}
-              cartoonStyle={activeSeries.style}
-              onChangeCartoonStyle={(style) => updateActiveSeries((s) => ({ ...s, style }))}
-              activeScene={activePart.scenes[selectedSceneIdx] || activePart.scenes[0]}
-              activeSceneIndex={selectedSceneIdx}
-              onUpdateActiveScene={(patch) => {
-                updateActivePart((p) => ({
-                  ...p,
-                  scenes: p.scenes.map((sc, idx) =>
-                    idx === selectedSceneIdx ? { ...sc, ...patch } : sc
-                  ),
-                }));
-              }}
-              totalDuration={inspectorDuration}
+            {/* Scout Trigger */}
+            <input
+              type="text"
+              value={focusPrompt}
+              onChange={(e) => setFocusPrompt(e.target.value)}
+              placeholder="Optional topic focus (e.g. startup lessons, Hindi hooks)"
+              className="w-full h-9 rounded-lg bg-[#19191b] border border-white/[0.08] px-3 text-xs text-[#ededed] placeholder:text-[#85858b] focus:outline-none focus:border-white/[0.22]"
             />
-          </>
-        )}
 
-        {activeTab === 'feed' && (
-          <ReelFeedView
-            seriesList={seriesList}
-            onRemixInStudio={(seriesId, partIdx) => {
-              setActiveSeriesId(seriesId);
-              setActivePartIndex(partIdx);
-              setCurrentTime(0);
-              setSelectedSceneIdx(0);
-              handleTabChange('story');
-            }}
-            onDuplicateSeries={handleDuplicateSeries}
-            onCreateNew={() => handleTabChange('story')}
-          />
-        )}
+            <button
+              type="button"
+              disabled={!selectedPodcastName || scouting || isStaticHost}
+              onClick={() => void handleScoutPodcast(Boolean(activeAnalysis))}
+              className="w-full h-9 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+            >
+              {scouting && <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />}
+              {scouting
+                ? 'Gemini listening to episode...'
+                : activeAnalysis
+                  ? 'Re-scan episode with Gemini'
+                  : 'Find best viral clips'}
+            </button>
+          </div>
 
-        {activeTab === 'trends' && (
-          <ViralTrendsView
-            mcpConfig={mcpConfig}
-            lastReport={lastTrendReport}
-            onSaveReport={setLastTrendReport}
-            onSendBriefToWriter={(prompt, style) => {
-              handleTabChange('story');
-              void handleGenerateSeries(prompt, 3, style, engineMode === 'local');
-            }}
-          />
-        )}
+          {/* Ranked Clip Candidates List */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#a1a1a6]">
+                Viral moments ({activeAnalysis?.candidates.length || 0})
+              </span>
+              {activeAnalysis && (
+                <span className="text-xs font-mono-tabular text-[#85858b]">
+                  {activeAnalysis.modelUsed}
+                </span>
+              )}
+            </div>
 
-        {activeTab === 'mcp' && (
-          <YouTubeMcpView
-            config={mcpConfig}
-            onUpdateConfig={(patch) => setMcpConfig((prev) => ({ ...prev, ...patch }))}
-            activeVideoTitle={activeReelTitle}
-            activeVideoDescription={activeReelCaption}
-            activeVideoTags={activeReelHashtags}
-            stagedVideoUrl={stagedPublicUrl}
-            onExportLocalVideo={handleExportClick}
-          />
-        )}
+            {activeAnalysis?.episodeSummary && (
+              <p className="text-xs text-[#a1a1a6] leading-relaxed p-3 rounded-lg bg-[#19191b] border border-white/[0.06]">
+                {activeAnalysis.episodeSummary}
+              </p>
+            )}
 
-        {activeTab === 'settings' && (
-          <SettingsAgentsView
-            agents={agents}
-            onUpdateAgent={(id, patch) =>
-              setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)))
-            }
-            onResetAgents={() => setAgents(DEFAULT_AGENT_PROFILES)}
-            storageConfig={storageConfig}
-            onUpdateStorage={(patch) => setStorageConfig((prev) => ({ ...prev, ...patch }))}
-            mcpConfig={mcpConfig}
-            onUpdateMcpConfig={(patch) => setMcpConfig((prev) => ({ ...prev, ...patch }))}
-          />
-        )}
+            {activeAnalysis?.candidates.map((cand) => {
+              const selected = cand.id === selectedCandidateId;
+              const dur = Math.round(cand.endSec - cand.startSec);
+              return (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => selectCandidate(cand)}
+                  className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                    selected
+                      ? 'bg-[#232325] border-amber-500/60'
+                      : 'bg-[#19191b] border-white/[0.07] hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono-tabular text-amber-400">
+                      {formatTimecode(cand.startSec)} – {formatTimecode(cand.endSec)} · {dur}s
+                    </span>
+                    <span className="text-xs font-mono-tabular text-[#a1a1a6]">
+                      Score {cand.viralScore}
+                    </span>
+                  </div>
+                  <div className="text-xs font-medium text-[#ededed] leading-snug">
+                    {cand.title}
+                  </div>
+                  <p className="text-xs text-[#85858b] line-clamp-2">{cand.whyItWorks}</p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* CENTER STAGE: Episode Timeline, 9:16 Monitor & Rendered Shorts Shelf */}
+        <section className="xl:col-span-5 bg-[#141415] flex flex-col min-h-0 p-5 gap-4 overflow-y-auto">
+          {/* Interactive Full-Episode Highlight Timeline */}
+          <div className="p-3.5 rounded-xl bg-[#19191b] border border-white/[0.08] space-y-2 shrink-0">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#a1a1a6]">Episode timeline</span>
+              <span className="font-mono-tabular text-[#ededed]">
+                {formatTimecode(startSec)} – {formatTimecode(endSec)} ({clipDuration}s)
+              </span>
+            </div>
+            <div className="relative h-7 rounded-lg bg-[#0f0f10] border border-white/[0.07] overflow-hidden">
+              {/* Candidate markers */}
+              {activeAnalysis?.candidates.map((c) => {
+                const leftPct = (c.startSec / totalPodDur) * 100;
+                const widthPct = Math.max(1.5, ((c.endSec - c.startSec) / totalPodDur) * 100);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    title={`${c.title} (${formatTimecode(c.startSec)}–${formatTimecode(c.endSec)})`}
+                    onClick={() => selectCandidate(c)}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    className="absolute top-1 bottom-1 rounded bg-white/[0.12] hover:bg-white/[0.22] cursor-pointer"
+                  />
+                );
+              })}
+              {/* Active Trim Window */}
+              <div
+                style={{
+                  left: `${(startSec / totalPodDur) * 100}%`,
+                  width: `${Math.max(1.5, ((endSec - startSec) / totalPodDur) * 100)}%`,
+                }}
+                className="absolute top-0 bottom-0 bg-amber-500/35 border-x-2 border-amber-400 pointer-events-none"
+              />
+            </div>
+          </div>
+
+          {/* Monitor Mode Switch + 9:16 Vertical Preview */}
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 min-h-[380px]">
+            <div className="inline-flex p-0.5 rounded-lg bg-[#0f0f10] border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setMonitorMode('source')}
+                className={`h-7 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  monitorMode === 'source'
+                    ? 'bg-[#232325] text-[#ededed]'
+                    : 'text-[#85858b] hover:text-[#ededed]'
+                }`}
+              >
+                Source cut preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setMonitorMode('rendered')}
+                className={`h-7 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  monitorMode === 'rendered'
+                    ? 'bg-[#232325] text-[#ededed]'
+                    : 'text-[#85858b] hover:text-[#ededed]'
+                }`}
+              >
+                Rendered 9:16 Short ({renderedClips.length})
+              </button>
+            </div>
+
+            {monitorMode === 'source' ? (
+              selectedPodcast ? (
+                <div className="w-full max-w-[300px] aspect-[9/16] rounded-2xl bg-[#0f0f10] border border-white/[0.1] overflow-hidden relative flex flex-col justify-center">
+                  {selectedPodcast.sourceType === 'youtube-link' && selectedPodcast.youtubeId ? (
+                    <iframe
+                      key={`${selectedPodcast.youtubeId}-${Math.floor(startSec)}-${Math.ceil(endSec)}-${ytEmbedNonce}`}
+                      title={selectedPodcast.displayTitle || 'YouTube podcast preview'}
+                      src={`https://www.youtube.com/embed/${selectedPodcast.youtubeId}?start=${Math.max(0, Math.floor(startSec))}&end=${Math.max(Math.floor(startSec) + 5, Math.ceil(endSec))}&rel=0&modestbranding=1${ytEmbedNonce > 0 ? '&autoplay=1' : ''}`}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      className="w-full aspect-video border-0 bg-black"
+                    />
+                  ) : (
+                    <video
+                      ref={sourceVideoRef}
+                      key={selectedPodcast.localUrl}
+                      src={selectedPodcast.localUrl}
+                      controls
+                      onTimeUpdate={handleSourceTimeUpdate}
+                      onLoadedMetadata={() => {
+                        if (sourceVideoRef.current) {
+                          sourceVideoRef.current.currentTime = startSec;
+                        }
+                      }}
+                      className={`w-full ${
+                        layout === 'center' ? 'h-full object-cover' : 'h-auto object-contain'
+                      }`}
+                    />
+                  )}
+                  <div className="absolute top-3 left-3 px-2 py-1 rounded bg-black/75 border border-white/[0.1] text-[11px] font-mono-tabular text-[#ededed]">
+                    {layout === 'split-2up'
+                      ? '2-Speaker split'
+                      : layout === 'blur-pad'
+                        ? 'Blur backdrop'
+                        : '9:16 center crop'}
+                  </div>
+                  {selectedPodcast.sourceType === 'youtube-link' && (
+                    <div className="absolute bottom-3 left-3 right-3 px-2.5 py-1.5 rounded-lg bg-[#141415]/90 border border-white/[0.08] text-[11px] text-[#a1a1a6] font-mono-tabular text-center">
+                      #t={formatTimecode(startSec)},{formatTimecode(endSec)} · Slice fetched on render
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="w-full max-w-[300px] aspect-[9/16] rounded-2xl bg-[#19191b] border border-white/[0.08] flex items-center justify-center p-6 text-center text-xs text-[#85858b]">
+                  Import or upload a podcast on the left to preview clip cuts in 9:16
+                </div>
+              )
+            ) : activeRendered ? (
+              <div className="w-full max-w-[300px] aspect-[9/16] rounded-2xl bg-black border border-white/[0.1] overflow-hidden relative">
+                <video
+                  key={activeRendered.mp4Url}
+                  src={activeRendered.mp4Url}
+                  controls
+                  autoPlay
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="w-full max-w-[300px] aspect-[9/16] rounded-2xl bg-[#19191b] border border-white/[0.08] flex items-center justify-center p-6 text-center text-xs text-[#85858b]">
+                Click Render 9:16 Short on the right to produce your first finished Short
+              </div>
+            )}
+          </div>
+
+          {/* Rendered Shorts Shelf */}
+          {renderedClips.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-[#19191b] border border-white/[0.08] space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[#ededed]">
+                  Rendered Shorts ({renderedClips.length})
+                </span>
+                <span className="text-[#85858b] font-mono-tabular">exports/</span>
+              </div>
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {renderedClips.map((clip) => {
+                  const active = activeRendered?.id === clip.id;
+                  return (
+                    <div
+                      key={clip.id}
+                      onClick={() => {
+                        setActiveRenderedId(clip.id);
+                        setMonitorMode('rendered');
+                        setYtTitle(clip.review.youtubeTitle);
+                        setYtDesc(clip.review.youtubeDescription);
+                        setYtTags(clip.review.youtubeTags.join(', '));
+                        setSyntheticMedia(clip.brollEngine !== 'none');
+                      }}
+                      className={`p-2.5 rounded-lg border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#232325] border-amber-500/60'
+                          : 'bg-[#141415] border-white/[0.07] hover:border-white/[0.15]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[#ededed] truncate">
+                          {clip.review.youtubeTitle}
+                        </div>
+                        <div className="text-xs font-mono-tabular text-[#85858b]">
+                          {clip.review.specs.durationSec.toFixed(1)}s · QA {clip.review.overallScore}/100 · {clip.layout}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {clip.openfilmUrl && (
+                          <a
+                            href={clip.openfilmUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            title="Open OpenFilm Protocol 0.1 film.html composition"
+                            className="h-7 px-2 rounded bg-[#232325] border border-white/[0.08] flex items-center gap-1 text-[11px] font-mono-tabular text-[#a1a1a6] hover:text-[#ededed]"
+                          >
+                            <Code2 className="w-3 h-3" strokeWidth={1.5} />
+                            film.html
+                          </a>
+                        )}
+                        <a
+                          href={clip.mp4Url}
+                          download={clip.mp4Filename}
+                          onClick={(e) => e.stopPropagation()}
+                          title="Download MP4"
+                          className="h-7 w-7 rounded bg-[#232325] border border-white/[0.08] flex items-center justify-center text-[#a1a1a6] hover:text-[#ededed]"
+                        >
+                          <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteClip(clip.id);
+                          }}
+                          title="Delete Short"
+                          className="h-7 w-7 rounded flex items-center justify-center text-[#85858b] hover:text-[#e5484d] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT RAIL: Clip Editor, Gemini B-Roll & Direct YouTube Publish */}
+        <section className="xl:col-span-4 bg-[#0f0f10] border-t xl:border-t-0 xl:border-l border-white/[0.08] overflow-y-auto p-4 space-y-4">
+          {/* Clip Cut & Reframe Card */}
+          <div className="p-4 rounded-xl bg-[#19191b] border border-white/[0.08] space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-medium text-[#ededed] flex items-center gap-2">
+                <Scissors className="w-4 h-4 text-[#85858b]" strokeWidth={1.5} />
+                2. Clip cut &amp; 9:16 edit
+              </h2>
+              <button
+                type="button"
+                disabled={!selectedPodcast}
+                onClick={handlePlaySourceSpan}
+                className="h-7 px-2.5 rounded-md bg-[#232325] border border-white/[0.08] text-xs text-[#ededed] hover:border-white/[0.16] disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3 h-3" strokeWidth={1.5} /> Audition span
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs text-[#a1a1a6] mb-1">Working title</label>
+              <input
+                type="text"
+                value={clipTitle}
+                onChange={(e) => setClipTitle(e.target.value)}
+                className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-3 text-xs text-[#ededed] focus:outline-none focus:border-white/[0.22]"
+              />
+            </div>
+
+            {/* Start / End Timecodes */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs text-[#a1a1a6] mb-1">
+                  In point ({formatTimecode(startSec)})
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  value={startSec}
+                  onChange={(e) => setStartSec(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-3 text-xs font-mono-tabular text-[#ededed]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#a1a1a6] mb-1">
+                  Out point ({formatTimecode(endSec)})
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={startSec + 4}
+                  value={endSec}
+                  onChange={(e) =>
+                    setEndSec(Math.max(startSec + 4, Number(e.target.value) || startSec + 30))
+                  }
+                  className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-3 text-xs font-mono-tabular text-[#ededed]"
+                />
+              </div>
+            </div>
+
+            {/* 9:16 Framing Layout */}
+            <div>
+              <label className="block text-xs text-[#a1a1a6] mb-1.5">9:16 vertical framing</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'center', label: 'Center crop' },
+                    { id: 'split-2up', label: '2-Speaker split' },
+                    { id: 'blur-pad', label: 'Blur backdrop' },
+                  ] as { id: FramingLayout; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLayout(opt.id)}
+                    className={`h-9 px-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                      layout === opt.id
+                        ? 'bg-[#232325] border-amber-500/60 text-[#ededed]'
+                        : 'bg-[#141415] border-white/[0.08] text-[#a1a1a6] hover:text-[#ededed]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Kinetic Captions */}
+            <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
+              <label className="flex items-center justify-between text-xs text-[#ededed] cursor-pointer">
+                <span>Burn Gemini kinetic captions</span>
+                <input
+                  type="checkbox"
+                  checked={burnCaptions}
+                  onChange={(e) => setBurnCaptions(e.target.checked)}
+                  className="accent-amber-500"
+                />
+              </label>
+
+              {burnCaptions && (
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={captionLanguage}
+                    onChange={(e) => setCaptionLanguage(e.target.value as CaptionLanguageMode)}
+                    className="h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-2.5 text-xs text-[#ededed]"
+                  >
+                    <option value="auto">Spoken language</option>
+                    <option value="hi">Hindi (Devanagari)</option>
+                    <option value="en">English</option>
+                  </select>
+                  <select
+                    value={captionTheme}
+                    onChange={(e) => setCaptionTheme(e.target.value as CaptionTheme)}
+                    className="h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-2.5 text-xs text-[#ededed]"
+                  >
+                    <option value="amber-bold">Amber highlight</option>
+                    <option value="editorial-contrast">Editorial contrast (ref style)</option>
+                    <option value="clean-white">Clean white</option>
+                    <option value="studio-box">Studio dark box</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Gemini Video B-Roll Cutaway */}
+            <div className="pt-2 border-t border-white/[0.06] space-y-2">
+              <label className="flex items-center justify-between text-xs text-[#ededed] cursor-pointer">
+                <span className="flex items-center gap-1.5">
+                  <Film className="w-3.5 h-3.5 text-[#85858b]" strokeWidth={1.5} />
+                  Add 4s Gemini AI B-roll cutaway
+                </span>
+                <input
+                  type="checkbox"
+                  checked={includeBroll}
+                  onChange={(e) => setIncludeBroll(e.target.checked)}
+                  className="accent-amber-500"
+                />
+              </label>
+              {includeBroll && (
+                <textarea
+                  rows={2}
+                  value={brollPrompt}
+                  onChange={(e) => setBrollPrompt(e.target.value)}
+                  placeholder="Describe the 9:16 B-roll visual cutaway (uses Veo 2 or Gemini Image + camera motion)"
+                  className="w-full rounded-lg bg-[#141415] border border-white/[0.08] p-2.5 text-xs text-[#ededed] placeholder:text-[#85858b] resize-none focus:outline-none focus:border-white/[0.22]"
+                />
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!selectedPodcastName || rendering || isStaticHost}
+              onClick={() => void handleRenderShort()}
+              className="w-full h-10 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+            >
+              {rendering && <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />}
+              {rendering
+                ? 'Agents cutting, captioning & auditing...'
+                : `Render 9:16 Short (${clipDuration}s)`}
+            </button>
+          </div>
+
+          {/* QA Scorecard & Direct YouTube Shorts Publisher */}
+          <div className="p-4 rounded-xl bg-[#19191b] border border-white/[0.08] space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-medium text-[#ededed]">3. QA &amp; YouTube publish</h2>
+              {activeRendered && (
+                <span className="text-xs font-mono-tabular text-[#4cc38a]">
+                  QA {activeRendered.review.overallScore}/100
+                </span>
+              )}
+            </div>
+
+            {activeRendered ? (
+              <>
+                <p className="text-xs text-[#a1a1a6] leading-relaxed">
+                  {activeRendered.review.verdict}
+                </p>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs text-[#a1a1a6] mb-1">
+                    <span>YouTube title</span>
+                    <span className="font-mono-tabular text-[#85858b]">{ytTitle.length}/100</span>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={ytTitle}
+                    onChange={(e) => setYtTitle(e.target.value)}
+                    className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-3 text-xs text-[#ededed]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#a1a1a6] mb-1">Description</label>
+                  <textarea
+                    rows={3}
+                    value={ytDesc}
+                    onChange={(e) => setYtDesc(e.target.value)}
+                    className="w-full rounded-lg bg-[#141415] border border-white/[0.08] p-2.5 text-xs text-[#ededed] resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-[#a1a1a6] mb-1">Tags</label>
+                    <input
+                      type="text"
+                      value={ytTags}
+                      onChange={(e) => setYtTags(e.target.value)}
+                      className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-2.5 text-xs text-[#ededed]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#a1a1a6] mb-1">Visibility</label>
+                    <select
+                      value={ytPrivacy}
+                      onChange={(e) =>
+                        setYtPrivacy(e.target.value as 'private' | 'unlisted' | 'public')
+                      }
+                      className="w-full h-9 rounded-lg bg-[#141415] border border-white/[0.08] px-2.5 text-xs text-[#ededed]"
+                    >
+                      <option value="private">Private (review)</option>
+                      <option value="unlisted">Unlisted</option>
+                      <option value="public">Public</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-[#a1a1a6] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syntheticMedia}
+                    onChange={(e) => setSyntheticMedia(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Disclose altered / synthetic media (recommended when AI B-roll is used)
+                </label>
+
+                <button
+                  type="button"
+                  disabled={!oauth.connected || publishingYt || isStaticHost}
+                  onClick={() => void handlePublishToYouTube()}
+                  className="w-full h-9 rounded-lg bg-[#232325] border border-white/[0.1] hover:border-white/[0.22] disabled:opacity-40 text-xs font-medium text-[#ededed] transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                >
+                  {publishingYt ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                  )}
+                  {publishingYt
+                    ? 'Uploading to YouTube...'
+                    : oauth.connected
+                      ? `Upload to ${oauth.channel?.title || 'YouTube'}`
+                      : 'Connect YouTube channel first'}
+                </button>
+
+                {publishResult && (
+                  <div className="p-2.5 rounded-lg bg-[#4cc38a]/10 border border-[#4cc38a]/30 text-xs text-[#ededed] break-all">
+                    Uploaded: {publishResult}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-[#85858b]">
+                Render a clip above to run Gemini Vision QA, generate YouTube Shorts metadata, and upload to your channel.
+              </p>
+            )}
+          </div>
+        </section>
       </main>
 
-      <ExportModal
-        open={exportModalOpen}
-        onClose={() => setExportModalOpen(false)}
-        title={activeReelTitle}
-        caption={activeReelCaption}
-        hashtags={activeReelHashtags}
-        exportState={exportState}
-        onStartExport={(format, resolution) =>
-          setExportRequest({ id: Date.now(), format, resolution })
-        }
-        onCancelExport={() => setCancelExportSignal((n) => n + 1)}
-        onOpenYouTubeMcp={() => handleTabChange('mcp')}
+      <ChannelDrawer
+        open={channelDrawerOpen}
+        onClose={() => setChannelDrawerOpen(false)}
+        oauth={oauth}
+        isStaticHost={isStaticHost}
+        onRefreshOAuth={() => void refreshWorkspace()}
       />
     </div>
   );
