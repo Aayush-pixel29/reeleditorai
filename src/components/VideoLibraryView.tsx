@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  Cloud,
   Code2,
   Download,
   ExternalLink,
@@ -132,6 +133,15 @@ export function VideoLibraryView({
               />
               Refresh
             </button>
+            <a
+              href="https://github.com/Aayush-pixel29/reeleditorai/actions/workflows/render-motion.yml"
+              target="_blank"
+              rel="noreferrer"
+              className="h-8 px-3 rounded-lg bg-[#ededed] hover:bg-white text-xs font-medium text-[#141415] inline-flex items-center gap-1.5"
+            >
+              <Cloud className="w-3.5 h-3.5" strokeWidth={1.6} />
+              Cloud render (1080p)
+            </a>
           </div>
         </div>
 

@@ -51,6 +51,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'studio' | 'videos'>('studio');
   const [libraryVideos, setLibraryVideos] = useState<LibraryVideoItem[]>([]);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [todayDefaultMode, setTodayDefaultMode] = useState<'clip' | 'ai_video'>('clip');
+  const [rightsJobId, setRightsJobId] = useState('');
+  const [rightsAnswer, setRightsAnswer] = useState<'yes' | 'no' | 'unasked'>('unasked');
 
   const [activeTheme, setActiveTheme] = useState<CaptionTheme>('editorial-contrast');
   const [activeLayout, setActiveLayout] = useState<FramingLayout>('split-2up');
@@ -90,11 +93,12 @@ export default function App() {
         model: String(health.model || 'gemini-3.5-flash'),
       });
 
-      const [podRes, clipRes, libRes, ytRes] = await Promise.all([
+      const [podRes, clipRes, libRes, ytRes, jobsRes] = await Promise.all([
         fetch('/api/podcasts'),
         fetch('/api/clips'),
         fetch('/api/exports/library'),
         fetch('/api/youtube/oauth/status'),
+        fetch('/api/jobs'),
       ]);
 
       const podData = await podRes.json();
@@ -148,6 +152,20 @@ export default function App() {
           connected: Boolean(ytData.connected),
           channel: ytData.channel || null,
         });
+      }
+
+      if (jobsRes.ok) {
+        const jobsData = await jobsRes.json();
+        if (jobsData.todayDefaultMode === 'ai_video' || jobsData.todayDefaultMode === 'clip') {
+          setTodayDefaultMode(jobsData.todayDefaultMode);
+        }
+        const firstClipJob = Array.isArray(jobsData.jobs)
+          ? jobsData.jobs.find((j: { mode?: string }) => j.mode === 'clip')
+          : null;
+        if (firstClipJob?.id) {
+          setRightsJobId(firstClipJob.id);
+          setRightsAnswer(firstClipJob.rightsAnswer || 'unasked');
+        }
       }
     } catch {
       setIsStaticHost(true);
@@ -587,6 +605,85 @@ export default function App() {
           >
             Open local studio <ExternalLink className="w-3 h-3" strokeWidth={1.5} />
           </a>
+        </div>
+      )}
+
+      {!isStaticHost && activeTab === 'studio' && selectedPodcast && (
+        <div className="px-5 py-1.5 bg-[#0f0f10] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#a1a1a6]">
+          <div className="flex items-center gap-2">
+            <span className="px-1.5 py-0.5 rounded bg-[#232325] text-[#ededed] font-medium">
+              Today: {todayDefaultMode === 'ai_video' ? 'AI Video' : 'Clip'}
+            </span>
+            <span>Do you own this podcast or have permission to clip it?</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                setRightsAnswer('yes');
+                if (rightsJobId) {
+                  await fetch(`/api/jobs/${rightsJobId}/rights`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ answer: 'yes' }),
+                  });
+                } else {
+                  const res = await fetch('/api/jobs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      mode: 'clip',
+                      title: selectedPodcast.displayTitle || selectedPodcast.filename,
+                      sourceFilename: selectedPodcast.filename,
+                      rightsAnswer: 'yes',
+                    }),
+                  });
+                  const data = await res.json();
+                  if (data.job?.id) setRightsJobId(data.job.id);
+                }
+              }}
+              className={`h-6 px-2.5 rounded border text-[11px] cursor-pointer ${
+                rightsAnswer === 'yes'
+                  ? 'bg-[#4cc38a]/15 border-[#4cc38a]/50 text-[#4cc38a]'
+                  : 'bg-[#19191b] border-white/[0.08] text-[#ededed] hover:border-white/[0.18]'
+              }`}
+            >
+              Yes
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setRightsAnswer('no');
+                if (rightsJobId) {
+                  await fetch(`/api/jobs/${rightsJobId}/rights`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ answer: 'no' }),
+                  });
+                } else {
+                  const res = await fetch('/api/jobs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      mode: 'clip',
+                      title: selectedPodcast.displayTitle || selectedPodcast.filename,
+                      sourceFilename: selectedPodcast.filename,
+                      rightsAnswer: 'no',
+                    }),
+                  });
+                  const data = await res.json();
+                  if (data.job?.id) setRightsJobId(data.job.id);
+                }
+              }}
+              className={`h-6 px-2.5 rounded border text-[11px] cursor-pointer ${
+                rightsAnswer === 'no'
+                  ? 'bg-[#e5484d]/15 border-[#e5484d]/50 text-[#e5484d]'
+                  : 'bg-[#19191b] border-white/[0.08] text-[#ededed] hover:border-white/[0.18]'
+              }`}
+            >
+              No (block upload)
+            </button>
+          </div>
         </div>
       )}
 
