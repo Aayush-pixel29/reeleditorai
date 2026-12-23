@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { GoogleGenAI } from '@google/genai';
 import {
   TimelineSchema,
   type AspectRatio,
@@ -12,6 +11,7 @@ import {
   type Timeline,
 } from '../src/types/timeline.js';
 import { probeMedia } from './ffmpegClipper.js';
+import { getConfiguredModels, getGeminiClient, runWithGeminiBackoff } from './geminiConfig.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +19,13 @@ export interface StoryBeat {
   label: string;
   headline: string;
   narration: string;
+  visualPrompt?: string;
+}
+
+export interface PipelineStageReport {
+  stage: 'writer' | 'fact-policy' | 'voice' | 'visuals' | 'editor' | 'reviewer';
+  status: 'ok' | 'warn' | 'skipped';
+  detail: string;
 }
 
 const DEFAULT_VOICES = {
@@ -33,67 +40,70 @@ function stripFences(raw: string): string {
 }
 
 /**
- * Generates a crisp 4-beat animated story script.
- * Uses Gemini when healthy; falls back cleanly to a structured local beat splitter
- * so Gemini 503 spikes never block story video creation.
+ * STAGE 1: Writer
+ * Generates a crisp 4-beat animated story script using configured Gemini models
+ * with exponential backoff; falls back cleanly to a structured local draft on 503/429.
  */
 async function draftStoryBeats(
   prompt: string,
   language: 'en' | 'hi'
 ): Promise<{ title: string; beats: StoryBeat[]; engine: 'gemini' | 'local-tools' }> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
-    const ai = new GoogleGenAI({ apiKey });
+  const ai = getGeminiClient();
+  if (ai) {
     const langRule =
       language === 'hi'
         ? 'Write narration in natural spoken Hindi (Devanagari). Headlines can be short 2-3 word Hinglish or Hindi.'
         : 'Write narration in crisp, punchy spoken English. Headlines 2-3 words max.';
 
-    for (const model of ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash']) {
-      try {
-        const resp = await ai.models.generateContent({
-          model,
-          contents: [
-            {
-              text: `Turn this idea into a 20-30 second animated editorial story Short (4 beats total: Hook, Shift, Insight, Takeaway).
+    try {
+      const { result: parsed } = await runWithGeminiBackoff(
+        async (model) => {
+          const resp = await ai.models.generateContent({
+            model,
+            contents: [
+              {
+                text: `Turn this idea into a 20-30 second animated editorial story Short (4 beats total: Hook, Shift, Insight, Takeaway).
 Idea: "${prompt}"
 ${langRule}
 Return ONLY valid JSON:
 {
   "title": "short punchy title #Shorts",
   "beats": [
-    { "label": "hook", "headline": "2-3 WORDS", "narration": "1 short spoken sentence." },
-    { "label": "shift", "headline": "2-3 WORDS", "narration": "1 short spoken sentence." },
-    { "label": "insight", "headline": "2-3 WORDS", "narration": "1 short spoken sentence." },
-    { "label": "takeaway", "headline": "2-3 WORDS", "narration": "1 short spoken sentence." }
+    { "label": "hook", "headline": "2-3 WORDS", "narration": "1 short spoken sentence.", "visualPrompt": "minimal editorial illustration, no text" },
+    { "label": "shift", "headline": "2-3 WORDS", "narration": "1 short spoken sentence.", "visualPrompt": "minimal editorial illustration, no text" },
+    { "label": "insight", "headline": "2-3 WORDS", "narration": "1 short spoken sentence.", "visualPrompt": "minimal editorial illustration, no text" },
+    { "label": "takeaway", "headline": "2-3 WORDS", "narration": "1 short spoken sentence.", "visualPrompt": "minimal editorial illustration, no text" }
   ]
 }`,
-            },
-          ],
-          config: { responseMimeType: 'application/json', temperature: 0.45 },
-        });
-        const parsed = JSON.parse(stripFences(resp.text || '{}')) as {
-          title?: string;
-          beats?: StoryBeat[];
-        };
-        if (Array.isArray(parsed.beats) && parsed.beats.length >= 3) {
-          return {
-            title: String(parsed.title || prompt.slice(0, 48)).slice(0, 90),
-            beats: parsed.beats.slice(0, 4).map((b, i) => ({
-              label: String(b.label || `beat-${i + 1}`),
-              headline: String(b.headline || 'KEY IDEA').slice(0, 26),
-              narration: String(b.narration || '').trim(),
-            })),
-            engine: 'gemini',
+              },
+            ],
+            config: { responseMimeType: 'application/json', temperature: 0.45 },
+          });
+          return JSON.parse(stripFences(resp.text || '{}')) as {
+            title?: string;
+            beats?: StoryBeat[];
           };
-        }
-      } catch {
-        // try next model or fall back cleanly
+        },
+        { models: getConfiguredModels().all, maxBackoffAttempts: 2 }
+      );
+
+      if (Array.isArray(parsed.beats) && parsed.beats.length >= 3) {
+        return {
+          title: String(parsed.title || prompt.slice(0, 48)).slice(0, 90),
+          beats: parsed.beats.slice(0, 4).map((b, i) => ({
+            label: String(b.label || `beat-${i + 1}`),
+            headline: String(b.headline || 'KEY IDEA').slice(0, 26),
+            narration: String(b.narration || '').trim(),
+            visualPrompt: b.visualPrompt ? String(b.visualPrompt).slice(0, 180) : undefined,
+          })),
+          engine: 'gemini',
+        };
       }
+    } catch {
+      // fall through cleanly to deterministic local draft
     }
   }
 
-  // Deterministic local fallback — never blocks on 503
   const clean = prompt.trim().slice(0, 180);
   const words = clean.split(/\s+/).filter(Boolean);
   const hero = words.slice(0, 3).join(' ').toUpperCase() || 'BIG IDEA';
@@ -122,32 +132,112 @@ Return ONLY valid JSON:
 }
 
 /**
- * Generates real neural voiceover MP3 via `edge-tts` (free, zero API quota).
+ * STAGE 2: Fact / Policy Check
+ * Screens for risky medical/financial guarantee phrasing, copyright watermarks,
+ * and overly repetitive phrasing before rendering.
  */
-async function synthesizeEdgeTts(
-  text: string,
-  outMp3Path: string,
-  voice: string
-): Promise<void> {
-  await execFileAsync(
-    'python',
-    [
-      '-m',
-      'edge_tts',
-      '--voice',
-      voice,
-      '--text',
-      text,
-      '--write-media',
-      outMp3Path,
-    ],
-    { timeout: 60000 }
-  );
+function runFactPolicyCheck(beats: StoryBeat[]): { status: 'ok' | 'warn'; notes: string[] } {
+  const notes: string[] = [];
+  const full = beats.map((b) => `${b.headline} ${b.narration}`).join(' ').toLowerCase();
+
+  if (/\b(guaranteed|100% cure|get rich quick|risk-free money)\b/.test(full)) {
+    notes.push('Detected strong guarantee claim — consider softening wording for YouTube policy.');
+  }
+  if (/@p4van\.visuals|spotify/.test(full)) {
+    notes.push('Remove third-party handles or Spotify references.');
+  }
+  const uniqueHeadlines = new Set(beats.map((b) => b.headline.trim().toLowerCase()));
+  if (uniqueHeadlines.size < beats.length) {
+    notes.push('Repeated beat headlines detected — vary wording to avoid templated content.');
+  }
+
+  return {
+    status: notes.length > 0 ? 'warn' : 'ok',
+    notes,
+  };
 }
 
 /**
- * Builds a complete voiced Animated Story `Timeline` backed by a real `edge-tts`
- * narration MP3 (0 video blob overhead = fast Remotion rendering!).
+ * STAGE 3: Voice Synthesis (`edge-tts` primary, local `kokoro` fallback if installed).
+ */
+async function synthesizeVoice(
+  text: string,
+  outMp3Path: string,
+  voice: string
+): Promise<{ engine: 'edge-tts' | 'kokoro' }> {
+  try {
+    await execFileAsync(
+      'python',
+      ['-m', 'edge_tts', '--voice', voice, '--text', text, '--write-media', outMp3Path],
+      { timeout: 60000 }
+    );
+    return { engine: 'edge-tts' };
+  } catch (edgeErr) {
+    // Fallback to local Kokoro if available
+    try {
+      const wavPath = outMp3Path.replace(/\.mp3$/i, '.wav');
+      await execFileAsync(
+        'python',
+        [
+          '-c',
+          `import sys, soundfile as sf; from kokoro import KPipeline; pipe = KPipeline(lang_code='a'); gen = pipe(sys.argv[1], voice='af_heart'); audio = [a for _,_,a in gen]; import numpy as np; sf.write(sys.argv[2], np.concatenate(audio), 24000)`,
+          text,
+          wavPath,
+        ],
+        { timeout: 90000 }
+      );
+      await execFileAsync('ffmpeg', ['-y', '-i', wavPath, '-c:a', 'libmp3lame', '-b:a', '128k', outMp3Path], {
+        timeout: 30000,
+      });
+      await fs.unlink(wavPath).catch(() => undefined);
+      return { engine: 'kokoro' };
+    } catch {
+      const msg = edgeErr instanceof Error ? edgeErr.message : String(edgeErr);
+      throw new Error(`Voice synthesis failed (edge-tts and optional local Kokoro unavailable): ${msg}`);
+    }
+  }
+}
+
+/**
+ * STAGE 4: Visual Asset Generation (Cloudflare Workers AI FLUX free tier — 10k neurons/day).
+ * Returns local file URL when configured, or undefined (never invents an image).
+ */
+async function generateCloudflareFluxImage(options: {
+  prompt: string;
+  outPath: string;
+  serverOrigin: string;
+}): Promise<string | undefined> {
+  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  const apiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  if (!accountId || !apiToken) return undefined;
+
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        prompt: `Editorial minimalist collage illustration, warm off-white background #F5F2EB, charcoal ink, single terracotta red accent, NO text, NO letters: ${options.prompt}`,
+      }),
+    });
+    if (!resp.ok) return undefined;
+    const data = (await resp.json()) as { result?: { image?: string } };
+    const b64 = data.result?.image;
+    if (!b64) return undefined;
+    await fs.writeFile(options.outPath, Buffer.from(b64, 'base64'));
+    return `${options.serverOrigin}/exports/${path.basename(options.outPath)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Builds a complete voiced AI Story `Timeline` through all 6 stages:
+ *   Writer -> Fact/Policy check -> Voice -> Visuals -> Editor -> Reviewer
+ * Supports optional `renderMode` ('2d' | '3d') and optional `dropInClipUrl`.
  */
 export async function createAnimatedStoryTimeline(options: {
   prompt: string;
@@ -156,29 +246,73 @@ export async function createAnimatedStoryTimeline(options: {
   style: StyleTokens;
   exportsDir: string;
   serverOrigin: string;
+  renderMode?: '2d' | '3d';
+  dropInClipUrl?: string;
 }): Promise<{
   timeline: Timeline;
   voiceUrl: string;
   title: string;
   beats: StoryBeat[];
   engine: 'gemini' | 'local-tools';
+  pipelineStages: PipelineStageReport[];
+  renderMode: '2d' | '3d';
 }> {
   await fs.mkdir(options.exportsDir, { recursive: true });
-  const { title, beats, engine } = await draftStoryBeats(options.prompt, options.language);
-  const fullNarration = beats.map((b) => b.narration).join(' ');
+  const pipelineStages: PipelineStageReport[] = [];
 
+  // Stage 1: Writer
+  const { title, beats, engine } = await draftStoryBeats(options.prompt, options.language);
+  pipelineStages.push({
+    stage: 'writer',
+    status: 'ok',
+    detail: `Drafted ${beats.length} beats via ${engine}.`,
+  });
+
+  // Stage 2: Fact / Policy Check
+  const policy = runFactPolicyCheck(beats);
+  pipelineStages.push({
+    stage: 'fact-policy',
+    status: policy.status,
+    detail: policy.notes.length > 0 ? policy.notes.join(' ') : 'No policy or repetition issues flagged.',
+  });
+
+  // Stage 3: Voice
+  const fullNarration = beats.map((b) => b.narration).join(' ');
   const storyId = `story-${Date.now()}`;
   const voiceFile = `${storyId}-voice.mp3`;
   const voicePath = path.join(options.exportsDir, voiceFile);
   const voiceName = DEFAULT_VOICES[options.language] || DEFAULT_VOICES.en;
 
-  await synthesizeEdgeTts(fullNarration, voicePath, voiceName);
+  const voiceResult = await synthesizeVoice(fullNarration, voicePath, voiceName);
   const probe = await probeMedia(voicePath);
   const voiceDur = Number(Math.max(8, probe.durationSec || 16).toFixed(2));
   const outroDur = 2.4;
   const totalDur = Number((voiceDur + outroDur).toFixed(2));
+  pipelineStages.push({
+    stage: 'voice',
+    status: 'ok',
+    detail: `Synthesized ${voiceDur.toFixed(1)}s audio via ${voiceResult.engine} (${voiceName}).`,
+  });
 
-  // Allocate beat durations proportionally to spoken word count (synced cleanly to real voice length)
+  // Stage 4: Visuals (optional Cloudflare FLUX + optional user drop-in clip)
+  const fluxImgPath = path.join(options.exportsDir, `${storyId}-flux.png`);
+  const fluxUrl = await generateCloudflareFluxImage({
+    prompt: beats[2]?.visualPrompt || beats[0]?.headline || options.prompt,
+    outPath: fluxImgPath,
+    serverOrigin: options.serverOrigin,
+  });
+  const visualDetail = fluxUrl
+    ? 'Generated editorial artwork via Cloudflare Workers AI FLUX.'
+    : options.dropInClipUrl
+      ? 'Using creator drop-in clip slot.'
+      : 'Using clean Remotion editorial graphics (set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN for free FLUX images).';
+  pipelineStages.push({
+    stage: 'visuals',
+    status: fluxUrl || options.dropInClipUrl ? 'ok' : 'skipped',
+    detail: visualDetail,
+  });
+
+  // Stage 5: Editor (allocate beat durations proportionally to spoken word count)
   const counts = beats.map((b) => Math.max(1, b.narration.split(/\s+/).filter(Boolean).length));
   const totalWords = counts.reduce((a, b) => a + b, 0);
 
@@ -218,6 +352,7 @@ export async function createAnimatedStoryTimeline(options: {
       topLabel: beats[0].label,
       hero: beats[0].headline.toUpperCase(),
       bottomLabel: '',
+      cutoutUrl: fluxUrl,
       popItems: ['hook', 'focus', 'watch'],
     });
   }
@@ -253,6 +388,7 @@ export async function createAnimatedStoryTimeline(options: {
       to: ranges[2].to,
       leftWord: parts[0] || 'mind',
       rightWord: parts.slice(1).join(' ') || 'shift',
+      imageUrl: fluxUrl,
       accentScribble: true,
     });
   }
@@ -280,12 +416,35 @@ export async function createAnimatedStoryTimeline(options: {
   const timeline = TimelineSchema.parse({
     aspect: options.aspect,
     fps: 30,
-    source: voiceUrl,
+    source: options.dropInClipUrl || voiceUrl,
     clipTitle: title,
     style: options.style,
     words,
     scenes,
   });
+  pipelineStages.push({
+    stage: 'editor',
+    status: 'ok',
+    detail: `Assembled ${scenes.length} validated scenes (${totalDur.toFixed(1)}s, mode=${options.renderMode || '2d'}).`,
+  });
 
-  return { timeline, voiceUrl, title, beats, engine };
+  // Stage 6: Reviewer
+  const reviewOk = totalDur >= 8 && scenes.length >= 4 && probe.hasAudio;
+  pipelineStages.push({
+    stage: 'reviewer',
+    status: reviewOk ? 'ok' : 'warn',
+    detail: reviewOk
+      ? `Passed: ${totalDur.toFixed(1)}s, ${scenes.length} scenes, real audio track present.`
+      : `Review warning: duration=${totalDur.toFixed(1)}s, scenes=${scenes.length}, hasAudio=${probe.hasAudio}.`,
+  });
+
+  return {
+    timeline,
+    voiceUrl,
+    title,
+    beats,
+    engine,
+    pipelineStages,
+    renderMode: options.renderMode || '2d',
+  };
 }
