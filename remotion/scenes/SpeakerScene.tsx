@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   OffthreadVideo,
   interpolate,
-  spring,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
@@ -17,9 +16,13 @@ type SpeakerSceneProps = {
 };
 
 /**
- * Editorial speaker scene on dark studio background (#070708).
- * Groups real word timings into short <= 4-word phrase beats that alternate
- * left and right of the speaker's head rather than dumping one giant paragraph.
+ * Editorial-contrast speaker scene (AGENTS.md Section 5):
+ * - Near-black studio footage with slow push-in across the whole shot.
+ * - Small thin sans captions (Poppins/Inter):
+ *   - 16:9: Left AND right of the speaker's head at the same time
+ *     (e.g. "So what" left, "should I do?" right).
+ *   - 9:16: Above AND below the face at the same time.
+ * - Words appear one-by-one timed to real speech; the incoming word fades from grey to white.
  */
 export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
   scene,
@@ -31,32 +34,74 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
   const globalSec = scene.from + frame / fps;
+  const sceneDurFrames = Math.max(1, Math.round((scene.to - scene.from) * fps));
 
-  const enter = spring({ frame, fps, config: { damping: 200 } });
-  const scale = interpolate(enter, [0, 1], [scene.zoom, scene.zoom + 0.035]);
+  // Slow continuous push-in across the speaker shot
+  const scale = interpolate(frame, [0, sceneDurFrames], [scene.zoom, scene.zoom + 0.045], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
 
-  // Slice into 3–4 word editorial phrase beats inside this scene window
+  // Group real word timings into natural short phrases (max 6 words, break on pause > 0.6s or punctuation)
   const sceneWords = words.filter(
     (w) => w.endSec >= scene.from && w.startSec <= scene.to
   );
-  const beats: { text: string; start: number; end: number; side: 'left' | 'right' }[] = [];
-  for (let i = 0; i < sceneWords.length; i += 3) {
-    const chunk = sceneWords.slice(i, i + 3);
-    beats.push({
-      text: chunk.map((w) => w.word).join(' '),
-      start: chunk[0].startSec,
-      end: chunk[chunk.length - 1].endSec,
-      side: beats.length % 2 === 0 ? 'left' : 'right',
-    });
+
+  const phrases: TimedWord[][] = [];
+  let current: TimedWord[] = [];
+  for (const w of sceneWords) {
+    const prev = current[current.length - 1];
+    if (
+      prev &&
+      (current.length >= 6 || w.startSec - prev.endSec > 0.6 || /[.?!।]$/.test(prev.word))
+    ) {
+      phrases.push(current);
+      current = [];
+    }
+    current.push(w);
   }
+  if (current.length > 0) phrases.push(current);
 
-  const activeBeat =
-    beats.find((b) => globalSec >= b.start - 0.05 && globalSec <= b.end + 0.25) ||
-    beats.filter((b) => b.start <= globalSec).slice(-1)[0] ||
-    null;
+  const activePhrase =
+    phrases.find((p) => globalSec >= p[0].startSec - 0.08 && globalSec <= p[p.length - 1].endSec + 0.35) ||
+    phrases.filter((p) => p[0].startSec <= globalSec).slice(-1)[0] ||
+    [];
 
-  const showLeft = activeBeat && activeBeat.side === 'left' ? activeBeat.text : '';
-  const showRight = activeBeat && activeBeat.side === 'right' ? activeBeat.text : '';
+  // Split active phrase so left & right (16:9) or top & bottom (9:16) show simultaneously
+  const splitIdx = Math.ceil(activePhrase.length / 2);
+  const firstHalf = activePhrase.slice(0, splitIdx);
+  const secondHalf = activePhrase.slice(splitIdx);
+
+  const renderWord = (w: TimedWord, idx: number) => {
+    if (globalSec < w.startSec - 0.04) return null;
+    const progress = interpolate(globalSec, [w.startSec - 0.04, w.startSec + 0.16], [0, 1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const isFresh = progress < 1;
+    return (
+      <span
+        key={`${w.word}-${w.startSec}-${idx}`}
+        style={{
+          display: 'inline-block',
+          marginRight: '0.28em',
+          opacity: interpolate(progress, [0, 1], [0.32, 1]),
+          color: isFresh ? '#A8A8AD' : style.inkLight,
+          transform: `translateY(${interpolate(progress, [0, 1], [4, 0])}px)`,
+        }}
+      >
+        {w.word}
+      </span>
+    );
+  };
+
+  const baseTextStyle: React.CSSProperties = {
+    fontFamily: 'Poppins, Inter, system-ui, sans-serif',
+    fontWeight: 300,
+    letterSpacing: '-0.015em',
+    lineHeight: 1.28,
+    textShadow: '0 2px 18px rgba(0,0,0,0.82)',
+  };
 
   return (
     <AbsoluteFill style={{ backgroundColor: style.backgroundDark, overflow: 'hidden' }}>
@@ -77,7 +122,7 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
               height: '100%',
               objectFit: 'cover',
               objectPosition: `${scene.cropX * 100}% ${scene.cropY * 100}%`,
-              filter: 'contrast(1.12) brightness(0.92) saturate(0.9)',
+              filter: 'contrast(1.12) brightness(0.92) saturate(0.88)',
             }}
           />
         </AbsoluteFill>
@@ -99,8 +144,8 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
               fill={style.inkLight}
               opacity={0.45}
               fontSize="26"
-              fontFamily="Inter, system-ui, sans-serif"
-              fontWeight="500"
+              fontFamily="Poppins, Inter, system-ui, sans-serif"
+              fontWeight="400"
             >
               Speaker {scene.who}
             </text>
@@ -117,64 +162,79 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
         }}
       />
 
-      {/* Anchor-aware phrase captions left & right of head */}
-      {scene.captionPlacement === 'sides' && !isVertical ? (
+      {isVertical ? (
+        /* 9:16 preset: captions ABOVE and BELOW the face simultaneously */
         <>
           <div
             style={{
+              ...baseTextStyle,
               position: 'absolute',
-              left: 72,
-              top: '44%',
-              maxWidth: '28%',
-              color: style.inkLight,
-              fontFamily: 'Inter, system-ui, sans-serif',
-              fontSize: 38,
-              fontWeight: 500,
-              letterSpacing: '-0.02em',
-              lineHeight: 1.24,
-              textShadow: '0 2px 16px rgba(0,0,0,0.75)',
-              opacity: showLeft ? 0.98 : 0,
+              left: 64,
+              right: 64,
+              top: '18%',
+              textAlign: 'center',
+              fontSize: 44,
             }}
           >
-            {showLeft}
+            {firstHalf.map((w, i) => renderWord(w, i))}
           </div>
           <div
             style={{
+              ...baseTextStyle,
               position: 'absolute',
-              right: 72,
-              top: '44%',
-              maxWidth: '28%',
-              textAlign: 'right',
-              color: style.inkLight,
-              fontFamily: 'Inter, system-ui, sans-serif',
-              fontSize: 38,
-              fontWeight: 500,
-              letterSpacing: '-0.02em',
-              lineHeight: 1.24,
-              textShadow: '0 2px 16px rgba(0,0,0,0.75)',
-              opacity: showRight ? 0.98 : 0,
+              left: 64,
+              right: 64,
+              bottom: '20%',
+              textAlign: 'center',
+              fontSize: 44,
             }}
           >
-            {showRight}
+            {secondHalf.map((w, i) => renderWord(w, i + splitIdx))}
+          </div>
+        </>
+      ) : scene.captionPlacement === 'sides' ? (
+        /* 16:9 editorial-contrast: captions LEFT and RIGHT of speaker head simultaneously */
+        <>
+          <div
+            style={{
+              ...baseTextStyle,
+              position: 'absolute',
+              left: 72,
+              top: '43%',
+              maxWidth: '28%',
+              fontSize: 34,
+              textAlign: 'left',
+            }}
+          >
+            {firstHalf.map((w, i) => renderWord(w, i))}
+          </div>
+          <div
+            style={{
+              ...baseTextStyle,
+              position: 'absolute',
+              right: 72,
+              top: '43%',
+              maxWidth: '28%',
+              fontSize: 34,
+              textAlign: 'right',
+            }}
+          >
+            {secondHalf.map((w, i) => renderWord(w, i + splitIdx))}
           </div>
         </>
       ) : (
         <div
           style={{
+            ...baseTextStyle,
             position: 'absolute',
-            left: isVertical ? 64 : 120,
-            right: isVertical ? 64 : 120,
-            bottom: scene.captionPlacement === 'mic' ? '26%' : isVertical ? 320 : 120,
+            left: 120,
+            right: 120,
+            bottom: scene.captionPlacement === 'mic' ? '26%' : 112,
             textAlign: 'center',
-            color: style.inkLight,
-            fontFamily: 'Inter, system-ui, sans-serif',
-            fontSize: isVertical ? 48 : 40,
-            fontWeight: 500,
-            letterSpacing: '-0.015em',
-            textShadow: '0 2px 16px rgba(0,0,0,0.8)',
+            fontSize: 36,
           }}
         >
-          {activeBeat?.text || ''}
+          {activePhrase.map((w, i) => renderWord(w, i))}
         </div>
       )}
     </AbsoluteFill>

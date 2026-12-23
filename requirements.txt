@@ -1,0 +1,13 @@
+# ReelEditorAI ("CutCraft") — Local Free Python Tools
+# Install inside your virtual environment:
+#   python -m venv .venv
+#   .\.venv\Scripts\Activate.ps1
+#   pip install -r requirements.txt
+
+yt-dlp[default]>=2026.1.1
+faster-whisper>=1.1.0
+edge-tts>=7.0.0
+opencv-python>=4.10.0
+pillow>=10.4.0
+mediapipe>=0.10.14
+rembg[cpu]>=2.0.59

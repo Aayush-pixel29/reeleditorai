@@ -128,11 +128,40 @@ export function buildTimelineFromTools(options: {
   const scenes: Scene[] = [];
   const totalSegs = rawCuts.length - 1;
 
+  // Derive real face-tracked crops when available (never invent coordinates)
+  const averageFaceCenter = (
+    speakerName: string | undefined,
+    from: number,
+    to: number,
+    fallbackX: number,
+    fallbackY: number
+  ): { x: number; y: number } => {
+    const tracks = options.visualAnalysis?.faces || [];
+    if (!options.visualAnalysis?.faceTrackingAvailable || tracks.length === 0) {
+      return { x: fallbackX, y: fallbackY };
+    }
+    const target =
+      (speakerName && tracks.find((t) => t.speaker.toLowerCase() === speakerName.toLowerCase())) ||
+      tracks[0];
+    const pts = target.track.filter((p) => p.time >= from - 0.5 && p.time <= to + 0.5);
+    const pool = pts.length > 0 ? pts : target.track;
+    if (pool.length === 0) return { x: fallbackX, y: fallbackY };
+    const x = pool.reduce((acc, p) => acc + p.x, 0) / pool.length;
+    const y = pool.reduce((acc, p) => acc + p.y, 0) / pool.length;
+    return {
+      x: Number(Math.max(0.08, Math.min(0.92, x)).toFixed(3)),
+      y: Number(Math.max(0.12, Math.min(0.88, y)).toFixed(3)),
+    };
+  };
+
   for (let i = 0; i < totalSegs; i += 1) {
     const from = rawCuts[i];
     const to = rawCuts[i + 1];
     const id = `s${i + 1}`;
     const span = to - from;
+    const centerFace = averageFaceCenter('A', from, to, 0.5, 0.38);
+    const leftFace = averageFaceCenter('Left', from, to, 0.28, 0.36);
+    const rightFace = averageFaceCenter('Right', from, to, 0.72, 0.36);
 
     if (i === 0) {
       scenes.push({
@@ -142,8 +171,8 @@ export function buildTimelineFromTools(options: {
         to,
         who: 'Host',
         captionPlacement: options.aspect === '16:9' ? 'sides' : 'lower',
-        cropX: 0.5,
-        cropY: 0.38,
+        cropX: centerFace.x,
+        cropY: centerFace.y,
         zoom: 1.0,
       });
     } else if (i === 1 && totalSegs >= 4) {
@@ -198,8 +227,8 @@ export function buildTimelineFromTools(options: {
         to,
         leftLabel: 'Host',
         rightLabel: 'Guest',
-        leftCropX: 0.28,
-        rightCropX: 0.72,
+        leftCropX: leftFace.x,
+        rightCropX: rightFace.x,
         seamCaption: phraseIn(from, to, '', 5) || undefined,
         zoom: 1.0,
       });
@@ -211,8 +240,8 @@ export function buildTimelineFromTools(options: {
         to,
         who: 'Guest',
         captionPlacement: options.aspect === '16:9' ? 'sides' : 'lower',
-        cropX: 0.5,
-        cropY: 0.38,
+        cropX: centerFace.x,
+        cropY: centerFace.y,
         zoom: 1.04,
       });
     }

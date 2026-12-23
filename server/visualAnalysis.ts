@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import {
   ReferenceStyleProfileSchema,
@@ -12,6 +13,8 @@ import {
 import { probeMedia } from './ffmpegClipper.js';
 
 const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const TEXT_MODELS = [
   process.env.GEMINI_MODEL || 'gemini-3.5-flash',
@@ -76,10 +79,35 @@ export async function analyzeClipVisuals(videoPath: string): Promise<VisualAnaly
     shots.push({ start: cutTimes[i], end: cutTimes[i + 1] });
   }
 
+  let faces: VisualAnalysis['faces'] = [];
+  let faceTrackingAvailable = false;
+  const faceScript = path.join(__dirname, 'faceTrack.py');
+  try {
+    const { stdout } = await execFileAsync('python', [faceScript, videoPath, '1.0'], {
+      timeout: 45000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: {
+        ...process.env,
+        OPENBLAS_NUM_THREADS: '1',
+        OMP_NUM_THREADS: '1',
+      },
+    });
+    const parsed = JSON.parse(stdout.trim() || '{}') as {
+      ok?: boolean;
+      faces?: VisualAnalysis['faces'];
+    };
+    if (parsed.ok && Array.isArray(parsed.faces) && parsed.faces.length > 0) {
+      faces = parsed.faces;
+      faceTrackingAvailable = true;
+    }
+  } catch {
+    // non-fatal: keep faceTrackingAvailable = false honestly
+  }
+
   return {
     shots,
-    faces: [],
-    faceTrackingAvailable: false,
+    faces,
+    faceTrackingAvailable,
   };
 }
 

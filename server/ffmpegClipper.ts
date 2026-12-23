@@ -808,3 +808,53 @@ export async function renderPodcastShort(options: {
 
   return probeMedia(options.outputVideoPath);
 }
+
+/**
+ * Mixes a royalty-free music bed (from music/ folder, YouTube Audio Library / Pixabay only)
+ * under speech using FFmpeg sidechaincompress ducking, then normalizes to -14 LUFS.
+ */
+export async function mixBackgroundMusicWithDucking(options: {
+  inputVideoPath: string;
+  musicTrackPath: string;
+  outputVideoPath: string;
+  musicVolume?: number;
+}): Promise<MediaProbeInfo> {
+  const vol = Math.max(0.05, Math.min(0.45, options.musicVolume ?? 0.18));
+  const filter = [
+    `[1:a]volume=${vol.toFixed(2)},aloop=loop=-1:size=2e+09[bed]`,
+    `[0:a]asplit=2[voice_main][voice_sc]`,
+    `[bed][voice_sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=250[ducked]`,
+    `[voice_main][ducked]amix=inputs=2:duration=first:dropout_transition=2,loudnorm=I=-14:TP=-1.5:LRA=11[aout]`,
+  ].join(';');
+
+  await execFileAsync(
+    'ffmpeg',
+    [
+      '-y',
+      '-i',
+      options.inputVideoPath,
+      '-i',
+      options.musicTrackPath,
+      '-filter_complex',
+      filter,
+      '-map',
+      '0:v',
+      '-map',
+      '[aout]',
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-ar',
+      '44100',
+      '-movflags',
+      '+faststart',
+      options.outputVideoPath,
+    ],
+    { timeout: 180000 }
+  );
+
+  return probeMedia(options.outputVideoPath);
+}
