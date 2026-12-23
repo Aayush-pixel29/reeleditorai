@@ -41,6 +41,7 @@ import {
   listStylePresets,
   patchTimelineFromChat,
 } from './server/directorAgent.js';
+import { createAnimatedStoryTimeline } from './server/storyGenerator.js';
 import {
   TimelineSchema,
   getCompositionDimensions,
@@ -531,6 +532,7 @@ app.post('/api/motion/prepare', async (req, res) => {
       aspect = '16:9',
       styleId = 'editorial-warm',
       userNote = '',
+      fastLocal = false,
     } = req.body ?? {};
 
     if (typeof sourceFilename !== 'string' || !sourceFilename.trim()) {
@@ -547,12 +549,21 @@ app.post('/api/motion/prepare', async (req, res) => {
 
     const clipWorkDir = path.join(RAW_VIDEO_DIR, 'work');
     await fs.mkdir(clipWorkDir, { recursive: true });
-    const clipId = `clip-${Date.now()}`;
-    const localClipName = `${clipId}.mp4`;
+    // Deterministic cache key so re-clicking the same clip reuses the local slice instantly!
+    const sourceStem = safeSource.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+    const localClipName = `clip-${sourceStem}-${Math.round(sSec)}-${Math.round(eSec)}.mp4`;
     const localClipPath = path.join(clipWorkDir, localClipName);
     const localClipUrl = `/raw-video/work/${localClipName}`;
 
-    // Step 1: Materialize ONLY the selected clip starting at local time 0:00
+    // Step 1: Materialize ONLY the selected clip starting at local time 0:00 (cached if already downloaded)
+    let cachedExists = false;
+    try {
+      const existingStat = await fs.stat(localClipPath);
+      cachedExists = existingStat.size > 50_000;
+    } catch {
+      cachedExists = false;
+    }
+
     let transcriptSegments: TranscriptSegment[] = [];
     if (safeSource.endsWith('.ytlink.json')) {
       const desc = JSON.parse(await fs.readFile(sourcePath, 'utf8')) as YouTubeLinkDescriptor;
@@ -565,15 +576,17 @@ app.post('/api/motion/prepare', async (req, res) => {
           transcriptSegments = [];
         }
       }
-      const section = await downloadYouTubeClipSection({
-        youtubeUrl: desc.youtubeUrl,
-        youtubeId: desc.youtubeId,
-        startSec: sSec,
-        endSec: eSec,
-        workDir: clipWorkDir,
-      });
-      await fs.rename(section.sliceVideoPath, localClipPath);
-    } else {
+      if (!cachedExists) {
+        const section = await downloadYouTubeClipSection({
+          youtubeUrl: desc.youtubeUrl,
+          youtubeId: desc.youtubeId,
+          startSec: sSec,
+          endSec: eSec,
+          workDir: clipWorkDir,
+        });
+        await fs.rename(section.sliceVideoPath, localClipPath);
+      }
+    } else if (!cachedExists) {
       // Trim local podcast file cleanly with -threads 1 -preset ultrafast so clip starts at t=0
       const { execFile } = await import('node:child_process');
       const { promisify } = await import('node:util');
@@ -672,20 +685,36 @@ app.post('/api/motion/prepare', async (req, res) => {
         handle: '@cutcraft',
       };
 
-    // Step 4: Director builds Timeline (uses local tools automatically if Gemini spikes 503)
-    const dirResult = await generateTimelineWithDirector({
-      sourceUrl: `http://${HOST}:${PORT}${localClipUrl}`,
-      clipTitle: String(title),
-      sourceStartSec: sSec,
-      sourceEndSec: eSec,
-      durationSec: actualDur,
-      aspect: aspect === '9:16' ? '9:16' : '16:9',
-      words,
-      visualAnalysis,
-      referenceStyle,
-      style: chosenStyle,
-      userNote: String(userNote || ''),
-    });
+    // Step 4: Fast local tool-first mode skips Gemini 503 latency completely
+    const dirResult = fastLocal
+      ? {
+          timeline: (await import('./server/directorAgent.js')).buildTimelineFromTools({
+            sourceUrl: `http://${HOST}:${PORT}${localClipUrl}`,
+            clipTitle: String(title),
+            sourceStartSec: sSec,
+            sourceEndSec: eSec,
+            durationSec: actualDur,
+            aspect: aspect === '9:16' ? '9:16' : '16:9',
+            words,
+            visualAnalysis,
+            style: chosenStyle,
+          }),
+          engine: 'local-tools' as const,
+          note: 'Fast local mode: built directly from FFmpeg shots, word timings, and template preset (0 Gemini wait).',
+        }
+      : await generateTimelineWithDirector({
+          sourceUrl: `http://${HOST}:${PORT}${localClipUrl}`,
+          clipTitle: String(title),
+          sourceStartSec: sSec,
+          sourceEndSec: eSec,
+          durationSec: actualDur,
+          aspect: aspect === '9:16' ? '9:16' : '16:9',
+          words,
+          visualAnalysis,
+          referenceStyle,
+          style: chosenStyle,
+          userNote: String(userNote || ''),
+        });
 
     return res.json({
       ok: true,
@@ -700,6 +729,54 @@ app.post('/api/motion/prepare', async (req, res) => {
     return res.status(500).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to prepare motion timeline for clip.',
+    });
+  }
+});
+
+/**
+ * $0 Animated Story Generator (`POST /api/story/create`):
+ * Prompt -> 4-beat story script -> real `edge-tts` voiceover (EN/HI) ->
+ * animated Remotion motion timeline (collage -> board -> image-reveal -> typography -> outro).
+ */
+app.post('/api/story/create', async (req, res) => {
+  try {
+    await ensureStudioDirs();
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      return res.status(400).json({ ok: false, error: 'Enter a story topic or idea.' });
+    }
+    const language: 'en' | 'hi' = req.body?.language === 'hi' ? 'hi' : 'en';
+    const aspect: '9:16' | '16:9' = req.body?.aspect === '16:9' ? '16:9' : '9:16';
+    const styleId = typeof req.body?.styleId === 'string' ? req.body.styleId : 'editorial-warm';
+
+    const presets = await listStylePresets(path.join(STYLE_DIR, 'presets'));
+    const chosenStyle =
+      presets.find((p) => p.id === styleId) ||
+      presets[0] || {
+        id: 'editorial-warm',
+        name: 'Editorial Warm',
+        backgroundDark: '#070708',
+        backgroundLight: '#F5F2EB',
+        inkDark: '#161618',
+        inkLight: '#F5F2EB',
+        accent: '#D9483B',
+        handle: '@cutcraft',
+      };
+
+    const result = await createAnimatedStoryTimeline({
+      prompt,
+      language,
+      aspect,
+      style: chosenStyle,
+      exportsDir: EXPORTS_DIR,
+      serverOrigin: `http://${HOST}:${PORT}`,
+    });
+
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Animated story generation failed.',
     });
   }
 });

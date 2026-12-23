@@ -46,6 +46,8 @@ export default function App() {
   const [monitorMode, setMonitorMode] = useState<'source' | 'rendered' | 'motion'>('motion');
   const [motionTimeline, setMotionTimeline] = useState<Timeline | null>(null);
   const [preparingMotion, setPreparingMotion] = useState(false);
+  const [fastLocalMode, setFastLocalMode] = useState(true);
+  const [creatingStory, setCreatingStory] = useState(false);
   const [activeTab, setActiveTab] = useState<'studio' | 'videos'>('studio');
   const [libraryVideos, setLibraryVideos] = useState<LibraryVideoItem[]>([]);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
@@ -330,6 +332,7 @@ export default function App() {
           endSec: target.endSec,
           aspect: '16:9',
           styleId: 'editorial-warm',
+          fastLocal: fastLocalMode,
         }),
       });
       const rawText = await res.text();
@@ -358,6 +361,43 @@ export default function App() {
       );
     } finally {
       setPreparingMotion(false);
+    }
+  };
+
+  const handleCreateStory = async (prompt: string, language: 'en' | 'hi') => {
+    setCreatingStory(true);
+    setErrorBanner('');
+    setMonitorMode('motion');
+    try {
+      const res = await fetch('/api/story/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          language,
+          aspect: '9:16',
+          styleId: 'editorial-warm',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorBanner(String(data.error || 'Animated story generation failed.'));
+        return;
+      }
+      const tl = data.timeline as Timeline;
+      setMotionTimeline(tl);
+      pushMessage({
+        id: uid('a-story'),
+        role: 'assistant',
+        text: `Created animated story "${data.title}" (${tl.scenes.length} motion scenes, real ${language === 'hi' ? 'Hindi' : 'English'} edge-tts voiceover). Click any template pill to restyle, or hit Render MP4 to save it to Videos.`,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      setErrorBanner(
+        `Could not create story (${err instanceof Error ? err.message : 'network error'}).`
+      );
+    } finally {
+      setCreatingStory(false);
     }
   };
 
@@ -634,6 +674,10 @@ export default function App() {
           onGenerateMotion={() => handleGenerateMotion()}
           onTimelineChange={setMotionTimeline}
           onVideoRendered={() => void refreshLibrary()}
+          fastLocalMode={fastLocalMode}
+          onToggleFastLocal={setFastLocalMode}
+          creatingStory={creatingStory}
+          onCreateStory={handleCreateStory}
         />
       </main>
       )}

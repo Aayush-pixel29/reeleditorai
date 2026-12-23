@@ -56,6 +56,10 @@ interface PreviewStageProps {
   onGenerateMotion: () => Promise<void>;
   onTimelineChange: (next: Timeline) => void;
   onVideoRendered?: () => void;
+  fastLocalMode: boolean;
+  onToggleFastLocal: (v: boolean) => void;
+  creatingStory: boolean;
+  onCreateStory: (prompt: string, language: 'en' | 'hi') => Promise<void>;
 }
 
 export function PreviewStage({
@@ -78,7 +82,13 @@ export function PreviewStage({
   onGenerateMotion,
   onTimelineChange,
   onVideoRendered,
+  fastLocalMode,
+  onToggleFastLocal,
+  creatingStory,
+  onCreateStory,
 }: PreviewStageProps) {
+  const [storyDraft, setStoryDraft] = useState('');
+  const [storyLang, setStoryLang] = useState<'en' | 'hi'>('en');
   const playerRef = useRef<PlayerRef | null>(null);
   const [uploading, setUploading] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -270,16 +280,66 @@ export function PreviewStage({
                 </p>
               </div>
               {previewCandidate && (
-                <button
-                  type="button"
-                  disabled={preparingMotion || isStaticHost}
-                  onClick={() => void onGenerateMotion()}
-                  className="h-9 px-4 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  {preparingMotion && <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.6} />}
-                  {preparingMotion ? 'Directing timeline...' : 'Generate motion edit'}
-                </button>
+                <div className="flex flex-col items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={preparingMotion || isStaticHost}
+                    onClick={() => void onGenerateMotion()}
+                    className="h-9 px-4 rounded-lg bg-[#ededed] text-[#141415] hover:bg-white disabled:opacity-40 text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {preparingMotion && <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.6} />}
+                    {preparingMotion ? 'Directing timeline...' : 'Generate motion edit'}
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#85858b] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fastLocalMode}
+                      onChange={(e) => onToggleFastLocal(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Fast local mode (skip Gemini 503 wait)
+                  </label>
+                </div>
               )}
+
+              {/* $0 Animated Story Generator (edge-tts + Remotion motion scenes) */}
+              <div className="pt-4 border-t border-white/[0.08] space-y-2 text-left">
+                <div className="text-[11px] font-medium text-[#a1a1a6]">
+                  Or create a voiced animated story ($0 local edge-tts)
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={storyDraft}
+                    onChange={(e) => setStoryDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && storyDraft.trim()) {
+                        void onCreateStory(storyDraft.trim(), storyLang);
+                      }
+                    }}
+                    placeholder="e.g. Why discipline beats motivation"
+                    className="flex-1 h-9 px-3 rounded-lg bg-[#141415] border border-white/[0.1] text-xs text-[#ededed] placeholder:text-[#85858b] focus:outline-none focus:border-white/[0.25]"
+                  />
+                  <select
+                    value={storyLang}
+                    onChange={(e) => setStoryLang(e.target.value as 'en' | 'hi')}
+                    aria-label="Story voice language"
+                    className="h-9 px-2 rounded-lg bg-[#141415] border border-white/[0.1] text-xs text-[#ededed]"
+                  >
+                    <option value="en">EN</option>
+                    <option value="hi">HI</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={creatingStory || !storyDraft.trim() || isStaticHost}
+                    onClick={() => void onCreateStory(storyDraft.trim(), storyLang)}
+                    className="h-9 px-3 rounded-lg bg-[#232325] border border-white/[0.12] hover:border-amber-500/60 text-xs font-medium text-[#ededed] disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    {creatingStory && <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.6} />}
+                    Create
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="w-full max-w-[760px] space-y-3">
