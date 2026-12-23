@@ -1,0 +1,82 @@
+name: Render Motion Video (Cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      aspect:
+        description: "Output aspect ratio (16:9 or 9:16)"
+        required: false
+        default: "16:9"
+        type: choice
+        options:
+          - "16:9"
+          - "9:16"
+      timeline_path:
+        description: "Path to timeline JSON in repo (default: render-queue/latest.json)"
+        required: false
+        default: "render-queue/latest.json"
+        type: string
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare timeline props
+        run: |
+          mkdir -p out
+          if [ -f "${{ inputs.timeline_path }}" ]; then
+            node -e "
+              const fs = require('fs');
+              const tl = JSON.parse(fs.readFileSync('${{ inputs.timeline_path }}', 'utf8'));
+              tl.aspect = '${{ inputs.aspect }}' || tl.aspect || '16:9';
+              fs.writeFileSync('out/props.json', JSON.stringify({ timeline: tl }, null, 2));
+            "
+          else
+            echo "No timeline JSON at ${{ inputs.timeline_path }} — rendering built-in 41.6s fixture."
+            npx tsx -e "
+              import fs from 'node:fs';
+              import { REFERENCE_TIMELINE_FULL } from './tests/fixtures/referenceTimeline.ts';
+              const tl = { ...REFERENCE_TIMELINE_FULL, aspect: '${{ inputs.aspect }}' };
+              fs.writeFileSync('out/props.json', JSON.stringify({ timeline: tl }, null, 2));
+            "
+          fi
+
+      - name: Render full 1080p MP4 with Remotion (16 GB RAM cloud runner)
+        run: |
+          npx remotion render remotion/index.ts MotionPodcast out/raw.mp4 \
+            --props=out/props.json \
+            --codec=h264 \
+            --crf=21 \
+            --concurrency=2
+
+      - name: Normalize audio to -14 LUFS (if audio track present)
+        run: |
+          if ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 out/raw.mp4 | grep -q .; then
+            ffmpeg -y -i out/raw.mp4 -c:v copy -af "loudnorm=I=-14:TP=-1.5:LRA=11" -c:a aac -b:a 128k -movflags +faststart out/final.mp4
+          else
+            cp out/raw.mp4 out/final.mp4
+          fi
+
+      - name: Upload downloadable MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cutcraft-motion-render
+          path: out/final.mp4
+          retention-days: 14

@@ -354,14 +354,17 @@ export async function importYouTubePodcastLink(
   const autoSubs = meta.automatic_captions || {};
   const candidateTracks: CaptionFormatEntry[][] = [];
 
-  for (const [lang, list] of Object.entries(manualSubs)) {
-    if (lang !== 'live_chat' && Array.isArray(list)) candidateTracks.push(list);
-  }
-  for (const [lang, list] of Object.entries(autoSubs)) {
-    if (lang.endsWith('-orig') && Array.isArray(list)) candidateTracks.push(list);
-  }
-  for (const preferred of ['hi', 'en', 'en-US', 'en-IN']) {
-    if (Array.isArray(autoSubs[preferred])) candidateTracks.push(autoSubs[preferred]);
+  // Original spoken language ONLY — never pick an arbitrary translated subtitle (e.g. Arabic)
+  const origKey = Object.keys(autoSubs).find((k) => k.endsWith('-orig'));
+  const spoken = origKey?.replace(/-orig$/, '') || (meta as { language?: string }).language || 'en';
+  for (const list of [
+    origKey ? autoSubs[origKey] : undefined, // has per-word timing
+    autoSubs[spoken],
+    manualSubs[spoken],
+    manualSubs.en,
+    manualSubs.hi,
+  ]) {
+    if (Array.isArray(list)) candidateTracks.push(list);
   }
 
   let json3Url = '';
