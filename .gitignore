@@ -31,3 +31,4 @@ exports/*.png
 exports/*.json
 exports/.clip-work/
 exports/.auto-work/
+data/jobs.json

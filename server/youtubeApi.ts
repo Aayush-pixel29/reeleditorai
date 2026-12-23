@@ -322,10 +322,34 @@ export async function uploadVideoToYouTube(options: {
     throw new Error(uploaded.error?.message || `YouTube video upload failed (${putResp.status}).`);
   }
 
+  // Phase 4: Read `status.privacyStatus` back directly from YouTube API instead of trusting POST input.
+  let verifiedPrivacyStatus = uploaded.status?.privacyStatus || options.privacyStatus;
+  let privacyVerified = false;
+  try {
+    const verifyResp = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=status&id=${encodeURIComponent(uploaded.id)}`,
+      { headers: { Authorization: `Bearer ${token.access_token}` } }
+    );
+    if (verifyResp.ok) {
+      const verifyData = (await verifyResp.json()) as {
+        items?: { status?: { privacyStatus?: string } }[];
+      };
+      const actual = verifyData.items?.[0]?.status?.privacyStatus;
+      if (actual) {
+        verifiedPrivacyStatus = actual;
+        privacyVerified = true;
+      }
+    }
+  } catch {
+    // keep honest privacyVerified = false
+  }
+
   return {
     videoId: uploaded.id,
     title: uploaded.snippet?.title || options.title,
-    privacyStatus: uploaded.status?.privacyStatus || options.privacyStatus,
+    privacyStatus: verifiedPrivacyStatus,
+    privacyVerified,
+    containsSyntheticMedia: Boolean(options.containsSyntheticMedia),
     url: `https://youtube.com/shorts/${uploaded.id}`,
     studioUrl: `https://studio.youtube.com/video/${uploaded.id}/edit`,
   };

@@ -38,6 +38,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Type-check (npm run lint)
+        run: npx tsc --noEmit
+
       - name: Prepare timeline props
         run: |
           mkdir -p out

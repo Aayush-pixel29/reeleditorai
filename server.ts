@@ -58,6 +58,17 @@ import {
 } from './server/podcastAgents.js';
 import { verifyConfiguredGeminiModels } from './server/geminiConfig.js';
 import {
+  assertUploadAllowedByRights,
+  createJob,
+  getDefaultScheduledMode,
+  readJobs,
+  setJobRightsAnswer,
+  updateJobState,
+  type JobMode,
+  type JobState,
+  type RightsAnswer,
+} from './server/jobStore.js';
+import {
   buildYouTubeAuthUrl,
   createOAuthState,
   deleteYouTubeVideo,
@@ -1349,11 +1360,71 @@ app.delete('/api/youtube/videos/:videoId', async (req, res) => {
   }
 });
 
+const JOBS_STORE_PATH = path.resolve(__dirname, 'data', 'jobs.json');
+
+app.get('/api/jobs', async (_req, res) => {
+  try {
+    const jobs = await readJobs(JOBS_STORE_PATH);
+    return res.json({
+      ok: true,
+      todayDefaultMode: getDefaultScheduledMode(),
+      quotaNote: 'YouTube videos.insert default quota: 100 calls/day. OAuth "Testing" mode expires refresh tokens after 7 days — publish the OAuth app in Google Cloud Console when ready.',
+      jobs,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to load jobs.' });
+  }
+});
+
+app.post('/api/jobs', async (req, res) => {
+  try {
+    const mode: JobMode = req.body?.mode === 'ai_video' ? 'ai_video' : req.body?.mode === 'clip' ? 'clip' : getDefaultScheduledMode();
+    const job = await createJob(JOBS_STORE_PATH, {
+      mode,
+      title: String(req.body?.title || `Untitled ${mode} draft`).slice(0, 120),
+      sourceFilename: typeof req.body?.sourceFilename === 'string' ? req.body.sourceFilename : undefined,
+      rightsAnswer:
+        req.body?.rightsAnswer === 'yes' || req.body?.rightsAnswer === 'no'
+          ? req.body.rightsAnswer
+          : 'unasked',
+      containsSyntheticMedia: Boolean(req.body?.containsSyntheticMedia),
+    });
+    return res.json({ ok: true, job });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to create job.' });
+  }
+});
+
+app.patch('/api/jobs/:id/rights', async (req, res) => {
+  try {
+    const answer: RightsAnswer =
+      req.body?.answer === 'yes' || req.body?.answer === 'no' ? req.body.answer : 'unasked';
+    const job = await setJobRightsAnswer(JOBS_STORE_PATH, req.params.id, answer);
+    return res.json({ ok: true, job });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to update rights.' });
+  }
+});
+
+app.patch('/api/jobs/:id/state', async (req, res) => {
+  try {
+    const nextState = String(req.body?.state || '') as JobState;
+    const job = await updateJobState(JOBS_STORE_PATH, req.params.id, nextState, {
+      mp4Filename: typeof req.body?.mp4Filename === 'string' ? req.body.mp4Filename : undefined,
+      error: typeof req.body?.error === 'string' ? req.body.error : undefined,
+    });
+    return res.json({ ok: true, job });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to update job state.' });
+  }
+});
+
 app.post('/api/youtube/upload', async (req, res) => {
   try {
     const {
       filename,
       clipId,
+      jobId,
       title = 'Podcast Highlight #Shorts',
       description = '',
       tags = ['Shorts', 'Podcast'],
@@ -1367,6 +1438,13 @@ app.post('/api/youtube/upload', async (req, res) => {
     const safeName = sanitizeMediaFilename(filename);
     const videoFilePath = path.join(EXPORTS_DIR, safeName);
     await fs.access(videoFilePath);
+
+    // Phase 4: Enforce stored podcast ownership/permission rights check before uploading.
+    if (typeof jobId === 'string' && jobId.trim()) {
+      const jobs = await readJobs(JOBS_STORE_PATH);
+      const matched = jobs.find((j) => j.id === jobId.trim());
+      assertUploadAllowedByRights(matched);
+    }
 
     // SECURITY INVARIANT: All uploads are forced PRIVATE.
     // Publishing publicly is ONLY permitted via the Approve & Publish button calling
