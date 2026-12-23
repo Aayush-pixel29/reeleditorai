@@ -912,8 +912,8 @@ app.post('/api/timeline/render', async (req, res) => {
       concurrency: 1,
       x264Preset: 'ultrafast',
       crf: 24,
-      // Render at 720p fast scale by default (2.25x faster & much lower RAM on Windows)
-      scale: req.body?.fullRes ? 1 : 0.6667,
+      // Exact integer 720p scale (1920*(2/3)=1280, 1080*(2/3)=720; 9:16: 1080*(2/3)=720, 1920*(2/3)=1280)
+      scale: req.body?.fullRes ? 1 : 2 / 3,
       // Cap Chrome offthread video frame cache to prevent ERR_BLOB_OUT_OF_MEMORY
       offthreadVideoCacheSizeInBytes: 64 * 1024 * 1024,
       // CRITICAL: Remotion's bundled FFmpeg ignores concurrency=1 and spawns threads=24 -> x264 malloc OOM!
