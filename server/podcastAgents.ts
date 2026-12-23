@@ -20,19 +20,13 @@ import {
   type YouTubeLinkDescriptor,
 } from './ffmpegClipper.js';
 
-const TEXT_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.5-flash',
-  'gemini-3.5-flash',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
-];
+import {
+  getConfiguredModels,
+  runWithGeminiBackoff,
+} from './geminiConfig.js';
 
-const IMAGE_MODELS = [
-  'gemini-3.1-flash-image',
-  'gemini-3.1-flash-lite-image',
-  'gemini-2.5-flash-image',
-];
+const getTextModels = () => getConfiguredModels().all;
+const getImageModels = () => [getConfiguredModels().image];
 
 function requireGeminiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -57,12 +51,9 @@ async function callGeminiJson<T>(options: {
   temperature?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const ai = requireGeminiClient();
-  const models = Array.from(new Set(TEXT_MODELS));
-  let lastError: unknown = null;
-
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
+  try {
+    const { result, modelUsed } = await runWithGeminiBackoff(
+      async (model) => {
         const resp = await ai.models.generateContent({
           model,
           contents: options.contents as never,
@@ -73,27 +64,15 @@ async function callGeminiJson<T>(options: {
           },
         });
         const cleaned = stripJsonFences(resp.text || '{}');
-        const parsed = JSON.parse(cleaned) as T;
-        return { data: parsed, modelUsed: model };
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[Gemini] ${model} attempt ${attempt + 1} failed: ${msg.slice(0, 140)}`);
-        if (msg.includes('404') || msg.includes('NOT_FOUND')) break;
-        if (
-          (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429')) &&
-          attempt === 0
-        ) {
-          await new Promise((r) => setTimeout(r, 1100));
-          continue;
-        }
-        break;
-      }
-    }
+        return JSON.parse(cleaned) as T;
+      },
+      { models: getTextModels(), maxBackoffAttempts: 3 }
+    );
+    return { data: result, modelUsed };
+  } catch (lastError) {
+    const msg = lastError instanceof Error ? lastError.message : String(lastError || 'Gemini request failed');
+    throw new Error(`Gemini multi-agent call failed: ${msg}`);
   }
-
-  const msg = lastError instanceof Error ? lastError.message : String(lastError || 'Gemini request failed');
-  throw new Error(`Gemini multi-agent call failed: ${msg}`);
 }
 
 function normalizeCandidates(
@@ -430,7 +409,10 @@ Return ONLY valid JSON:
 }
 
 /**
- * AGENT 3: Gemini Video / B-Roll Cutaway Agent
+ * AGENT 3: Free-Tier B-Roll Cutaway Agent
+ * Veo (`veo-2.0-generate-001`) was removed per AGENTS.md Phase 2 (no free API tier).
+ * Uses configured Gemini image model + FFmpeg Ken Burns motion when available,
+ * otherwise skips cleanly without inventing media.
  */
 export async function generateGeminiBroll(options: {
   prompt: string;
@@ -438,7 +420,7 @@ export async function generateGeminiBroll(options: {
   clipId: string;
 }): Promise<{
   brollMp4Path?: string;
-  engine: 'gemini-veo' | 'gemini-image-motion' | 'none';
+  engine: 'gemini-image-motion' | 'none';
   note?: string;
 }> {
   const ai = requireGeminiClient();
@@ -446,41 +428,8 @@ export async function generateGeminiBroll(options: {
   const stamp = Date.now();
   const outMp4 = path.join(options.brollDir, `broll-${options.clipId}-${stamp}.mp4`);
 
-  try {
-    let op = await ai.models.generateVideos({
-      model: 'veo-2.0-generate-001',
-      source: {
-        prompt: `${options.prompt}. Vertical 9:16 cinematography, smooth camera motion, no text.`,
-      },
-      config: {
-        aspectRatio: '9:16',
-        numberOfVideos: 1,
-      },
-    });
-    const deadline = Date.now() + 120_000;
-    while (!op.done && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 5000));
-      op = await ai.operations.getVideosOperation({ operation: op });
-    }
-    const videoUri = op.response?.generatedVideos?.[0]?.video?.uri;
-    if (videoUri) {
-      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-      const sep = videoUri.includes('?') ? '&' : '?';
-      const resp = await fetch(`${videoUri}${sep}key=${encodeURIComponent(apiKey)}`);
-      if (resp.ok) {
-        const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf.length > 20_000) {
-          await fs.writeFile(outMp4, buf);
-          return { brollMp4Path: outMp4, engine: 'gemini-veo' };
-        }
-      }
-    }
-  } catch {
-    // Key does not have Veo allowlist/billing -> proceed to Gemini native image + motion
-  }
-
   let lastErr: unknown = null;
-  for (const imgModel of IMAGE_MODELS) {
+  for (const imgModel of getImageModels()) {
     try {
       const resp = await ai.models.generateContent({
         model: imgModel,
@@ -507,7 +456,7 @@ export async function generateGeminiBroll(options: {
   if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('limit: 0')) {
     return {
       engine: 'none',
-      note: 'Veo & Gemini Image models have limit: 0 on AI Studio Free Tier (enable billing for AI B-roll cutaways); rendered podcast Short cleanly without cutaway.',
+      note: 'Gemini Image model has limit: 0 on AI Studio Free Tier. Use Cloudflare Workers AI FLUX or local assets; rendered podcast Short cleanly without cutaway.',
     };
   }
 

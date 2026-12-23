@@ -56,6 +56,7 @@ import {
   scoutPodcastWithGemini,
   scoutYouTubeLinkWithGemini,
 } from './server/podcastAgents.js';
+import { verifyConfiguredGeminiModels } from './server/geminiConfig.js';
 import {
   buildYouTubeAuthUrl,
   createOAuthState,
@@ -1423,6 +1424,11 @@ async function startServer() {
 
   app.listen(PORT, HOST, () => {
     console.log(`CutCraft Podcast Studio listening on http://${HOST}:${PORT}`);
+    void verifyConfiguredGeminiModels().then((check) => {
+      if (!check.ok && check.error) {
+        console.warn(`[Gemini Startup Check] ${check.error}`);
+      }
+    });
   });
 }
 

@@ -16,18 +16,7 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const TEXT_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.5-flash',
-  'gemini-3.5-flash',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-];
-
-function getGemini(): GoogleGenAI | null {
-  const key = (process.env.GEMINI_API_KEY || '').trim();
-  if (!key || key === 'MY_GEMINI_API_KEY') return null;
-  return new GoogleGenAI({ apiKey: key });
-}
+import { getConfiguredModels, getGeminiClient, runWithGeminiBackoff } from './geminiConfig.js';
 
 function stripFences(raw: string): string {
   const t = raw.trim();
@@ -237,44 +226,46 @@ export async function buildReferenceStyleProfile(options: {
     sampledFramesCount: targetFrames,
   });
 
-  const ai = getGemini();
+  const ai = getGeminiClient();
   let result = fallbackProfile;
   try {
     if (ai) {
       const b64 = (await fs.readFile(sheetPath)).toString('base64');
-      for (const model of Array.from(new Set(TEXT_MODELS))) {
-        try {
-          const resp = await ai.models.generateContent({
-            model,
-            contents: [
-              { inlineData: { mimeType: 'image/jpeg', data: b64 } },
-              {
-                text: `Study this 16-frame timeline contact sheet of a ${dur.toFixed(1)}s ${aspect} editorial reference video.
+      try {
+        const { result: parsed } = await runWithGeminiBackoff(
+          async (model) => {
+            const resp = await ai.models.generateContent({
+              model,
+              contents: [
+                { inlineData: { mimeType: 'image/jpeg', data: b64 } },
+                {
+                  text: `Study this 16-frame timeline contact sheet of a ${dur.toFixed(1)}s ${aspect} editorial reference video.
 Extract its reusable editing grammar (DO NOT copy any creator handle or watermark).
 Return ONLY valid JSON matching ReferenceStyleProfile:
 {
   "aspect": "${aspect}",
   "fps": 30,
   "sceneGrammar": [{ "type": "speaker|split|collage|board|image-reveal|typography|outro", "durationRange": [2,6], "background": "dark|light", "captionPlacement": ["left-head"] }],
-  "typography": { "family": "Inter, system-ui, sans-serif", "weights": [400,700,900], "casing": "mixed", "maxWordsPerBeat": 4, "placements": ["left-head","right-head","seam","center"] },
+  "typography": { "family": "Poppins, Inter, system-ui, sans-serif", "weights": [300,400,700,900], "casing": "mixed", "maxWordsPerBeat": 4, "placements": ["left-head","right-head","seam","center"] },
   "cameraGrammar": { "movement": "pan-zoom", "maxZoom": 1.12, "preferredEasing": "spring" },
   "colorGrammar": { "darkBackground": "#070708", "lightBackground": "#F5F2EB", "primaryText": "#161618", "accent": "#D9483B" },
   "transitionGrammar": { "hardCut": true, "flash": false, "blur": true },
   "sampledFramesCount": ${targetFrames}
 }`,
-              },
-            ],
-            config: { responseMimeType: 'application/json', temperature: 0.2 },
-          });
-          const parsed = JSON.parse(stripFences(resp.text || '{}'));
-          result = ReferenceStyleProfileSchema.parse({
-            ...parsed,
-            sampledFramesCount: targetFrames,
-          });
-          break;
-        } catch {
-          // try next model
-        }
+                },
+              ],
+              config: { responseMimeType: 'application/json', temperature: 0.2 },
+            });
+            return JSON.parse(stripFences(resp.text || '{}'));
+          },
+          { models: getConfiguredModels().all, maxBackoffAttempts: 2 }
+        );
+        result = ReferenceStyleProfileSchema.parse({
+          ...parsed,
+          sampledFramesCount: targetFrames,
+        });
+      } catch {
+        // fallbackProfile returned honestly
       }
     }
   } finally {

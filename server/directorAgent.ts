@@ -16,12 +16,9 @@ import {
   type VisualAnalysis,
 } from '../src/types/timeline.js';
 
-const TEXT_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.8-flash',
-  'gemini-2.5-flash',
-];
+import { getConfiguredModels } from './geminiConfig.js';
+
+const TEXT_MODELS = getConfiguredModels().all;
 
 function requireGemini(): GoogleGenAI {
   const key = (process.env.GEMINI_API_KEY || '').trim();
