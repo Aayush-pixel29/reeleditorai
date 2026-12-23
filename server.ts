@@ -912,8 +912,19 @@ app.post('/api/timeline/render', async (req, res) => {
       concurrency: 1,
       x264Preset: 'ultrafast',
       crf: 24,
-      // Cap Chrome offthread video frame cache to prevent ERR_BLOB_OUT_OF_MEMORY on Windows
+      // Render at 720p fast scale by default (2.25x faster & much lower RAM on Windows)
+      scale: req.body?.fullRes ? 1 : 0.6667,
+      // Cap Chrome offthread video frame cache to prevent ERR_BLOB_OUT_OF_MEMORY
       offthreadVideoCacheSizeInBytes: 64 * 1024 * 1024,
+      // CRITICAL: Remotion's bundled FFmpeg ignores concurrency=1 and spawns threads=24 -> x264 malloc OOM!
+      // Inject `-threads 1` right before the output path so libx264 uses ~25MB instead of ~700MB.
+      ffmpegOverride: ({ type, args }) => {
+        if (type === 'pre-stitcher' || type === 'stitcher') {
+          const out = args[args.length - 1];
+          return [...args.slice(0, -1), '-threads', '1', out];
+        }
+        return args;
+      },
       outputLocation: outPath,
       inputProps: { timeline },
       onProgress: ({ progress }) => {
