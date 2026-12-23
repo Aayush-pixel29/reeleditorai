@@ -23,6 +23,7 @@ export const OutroSceneComponent: React.FC<OutroSceneProps> = ({ scene, source, 
   const { fps } = useVideoConfig();
   const enter = spring({ frame, fps, config: { damping: 200 } });
   const handle = scene.handle || style.handle || '@cutcraft';
+  const hasVideoSource = Boolean(source) && !/\.(mp3|wav|m4a|ogg|aac)(\?|#|$)/i.test(source);
 
   return (
     <AbsoluteFill
@@ -34,7 +35,7 @@ export const OutroSceneComponent: React.FC<OutroSceneProps> = ({ scene, source, 
         fontFamily: 'Inter, system-ui, sans-serif',
       }}
     >
-      {source && (
+      {hasVideoSource && (
         <AbsoluteFill style={{ opacity: 0.22 }}>
           <OffthreadVideo
             src={source}

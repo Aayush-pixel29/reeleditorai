@@ -36,6 +36,7 @@ export const SplitSceneComponent: React.FC<SplitSceneProps> = ({
     .map((w) => w.word)
     .join(' ');
   const captionText = scene.seamCaption || activeWords;
+  const hasVideoSource = Boolean(source) && !/\.(mp3|wav|m4a|ogg|aac)(\?|#|$)/i.test(source);
 
   return (
     <AbsoluteFill
@@ -55,7 +56,7 @@ export const SplitSceneComponent: React.FC<SplitSceneProps> = ({
           borderBottom: isVertical ? `2px solid rgba(245,242,235,${seamOpacity})` : 'none',
         }}
       >
-        {source ? (
+        {hasVideoSource ? (
           <OffthreadVideo
             src={source}
             startFrom={Math.round(scene.from * fps)}
@@ -89,7 +90,7 @@ export const SplitSceneComponent: React.FC<SplitSceneProps> = ({
 
       {/* Pane B */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        {source ? (
+        {hasVideoSource ? (
           <OffthreadVideo
             src={source}
             startFrom={Math.round(scene.from * fps)}

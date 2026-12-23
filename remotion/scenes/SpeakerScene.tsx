@@ -103,9 +103,11 @@ export const SpeakerSceneComponent: React.FC<SpeakerSceneProps> = ({
     textShadow: '0 2px 18px rgba(0,0,0,0.82)',
   };
 
+  const hasVideoSource = Boolean(source) && !/\.(mp3|wav|m4a|ogg|aac)(\?|#|$)/i.test(source);
+
   return (
     <AbsoluteFill style={{ backgroundColor: style.backgroundDark, overflow: 'hidden' }}>
-      {source ? (
+      {hasVideoSource ? (
         <AbsoluteFill
           style={{
             transform: `scale(${scale})`,
